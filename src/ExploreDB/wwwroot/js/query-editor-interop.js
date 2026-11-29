@@ -5388,9 +5388,12 @@ window.initGridColumnResizers = function (containerId, dotNetRef) {
 
     function onKeyDown(e) {
         if (!e || e.altKey) return;
-        if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
 
-        var isJump = (e.ctrlKey || e.metaKey) && !e.shiftKey;
+        var isHorizontalKey = (e.key === 'ArrowLeft' || e.key === 'ArrowRight');
+        var isVerticalKey = (e.key === 'ArrowUp' || e.key === 'ArrowDown');
+        if (!isHorizontalKey && !isVerticalKey) return;
+
+        var isJump = isHorizontalKey && (e.ctrlKey || e.metaKey) && !e.shiftKey;
         var isStep = e.shiftKey && !(e.ctrlKey || e.metaKey);
         if (!isJump && !isStep) return;
 
@@ -5408,15 +5411,29 @@ window.initGridColumnResizers = function (containerId, dotNetRef) {
         e.preventDefault();
         e.stopPropagation();
 
-        var maxScrollLeft = Math.max(0, container.scrollWidth - container.clientWidth);
-        if (isJump) {
-            container.scrollLeft = (e.key === 'ArrowLeft') ? 0 : maxScrollLeft;
+        if (isHorizontalKey) {
+            var maxScrollLeft = Math.max(0, container.scrollWidth - container.clientWidth);
+            if (isJump) {
+                container.scrollLeft = (e.key === 'ArrowLeft') ? 0 : maxScrollLeft;
+                return;
+            }
+
+            var stepPx = 140;
+            var hDelta = (e.key === 'ArrowLeft') ? -stepPx : stepPx;
+            container.scrollLeft = Math.max(0, Math.min(maxScrollLeft, container.scrollLeft + hDelta));
             return;
         }
 
-        var stepPx = 140;
-        var delta = (e.key === 'ArrowLeft') ? -stepPx : stepPx;
-        container.scrollLeft = Math.max(0, Math.min(maxScrollLeft, container.scrollLeft + delta));
+        // Shift + ArrowUp / ArrowDown: ~120px (~5 rows) step, row-scaled on 400k+ virtualized grids.
+        var maxScrollTop = Math.max(0, container.scrollHeight - container.clientHeight);
+        var verticalStepPx = 120;
+        if (container.scrollHeight > 9000000 || (container._totalRowCount && container._totalRowCount > 400000)) {
+            var totalRows = container._totalRowCount || Math.round(container.scrollHeight / 24);
+            var pxPerRow = maxScrollTop / Math.max(1, totalRows);
+            verticalStepPx = Math.max(1, 5 * pxPerRow);
+        }
+        var vDelta = (e.key === 'ArrowUp') ? -verticalStepPx : verticalStepPx;
+        container.scrollTop = Math.max(0, Math.min(maxScrollTop, container.scrollTop + vDelta));
     }
 
     container.addEventListener('pointermove', onPointerMove);
