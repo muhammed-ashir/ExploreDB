@@ -121,7 +121,7 @@
                             <div class="grid-col-resizer" 
                                  data-col-index="@localCol" 
                                  data-col-name="@col"
-                                 title="Drag to resize column (Double-click to auto-fit)">
+                                 title="Drag to resize column (Double-click to auto-fit / restore)">
                             </div>
                         </th>
                     }
@@ -911,8 +911,12 @@ else
 
     private string _tableContainerId = "gridTable_" + Guid.NewGuid().ToString("N");
     private Dictionary<string, double> _columnWidths = new();
+    private readonly Dictionary<string, double> _columnRestoreWidths = new();
     private DotNetObjectReference<ResultSetGrid>? _dotNetRef;
     private int? _contextMenuColumnIndex = null;
+
+    public sealed record AutoFitSample(string Text, bool IsBadge);
+    public sealed record AutoFitColumnPlan(bool IsRestore, double Width, List<AutoFitSample> Samples);
 
     private string GetColumnWidthStyle(string col)
     {
@@ -929,7 +933,187 @@ else
         if (!string.IsNullOrEmpty(columnName))
         {
             _columnWidths[columnName] = width;
+            // Manual drag supersedes any prior auto-fit restore point.
+            _columnRestoreWidths.Remove(columnName);
         }
+    }
+
+    [JSInvokable]
+    public AutoFitColumnPlan PrepareAutoFitColumn(int colIndex, string columnName, double currentWidth)
+    {
+        if (string.IsNullOrEmpty(columnName))
+        {
+            return new AutoFitColumnPlan(false, 0, new List<AutoFitSample>());
+        }
+
+        if (_columnRestoreWidths.TryGetValue(columnName, out var restoreWidth))
+        {
+            _columnRestoreWidths.Remove(columnName);
+            if (Math.Abs(restoreWidth - currentWidth) >= 2)
+            {
+                _columnWidths[columnName] = restoreWidth;
+                return new AutoFitColumnPlan(true, restoreWidth, new List<AutoFitSample>());
+            }
+        }
+
+        var samples = CollectAutoFitSamples(colIndex, columnName);
+        return new AutoFitColumnPlan(false, 0, samples);
+    }
+
+    [JSInvokable]
+    public void CommitColumnAutoFit(string columnName, double previousWidth, double fittedWidth)
+    {
+        if (string.IsNullOrEmpty(columnName)) return;
+
+        if (Math.Abs(fittedWidth - previousWidth) > 2)
+        {
+            _columnRestoreWidths[columnName] = previousWidth;
+        }
+        else
+        {
+            _columnRestoreWidths.Remove(columnName);
+        }
+        _columnWidths[columnName] = fittedWidth;
+    }
+
+    private List<AutoFitSample> CollectAutoFitSamples(int colIndex, string columnName)
+    {
+        const int FullScanLimit = 1200;
+        const int HeadScanCount = 400;
+        const int StrideSampleCount = 600;
+        const int TopCandidateCount = 12;
+
+        var candidates = new List<AutoFitSample>();
+        int activeCount = ActiveRowCount;
+        if (colIndex < 0 || colIndex >= Columns.Count || activeCount <= 0)
+        {
+            return candidates;
+        }
+
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        int minKeptLength = 0;
+
+        void ConsiderDisplayRow(int displayIdx)
+        {
+            int actualRow = GetActualRowIndex(displayIdx);
+            var (text, isBadge) = GetCellDisplayTextForMeasure(actualRow, colIndex, columnName);
+            var normalized = NormalizeMeasureSample(text);
+            if (string.IsNullOrEmpty(normalized)) return;
+
+            if (candidates.Count >= TopCandidateCount && normalized.Length <= minKeptLength)
+            {
+                return;
+            }
+            if (!seen.Add(normalized)) return;
+
+            candidates.Add(new AutoFitSample(normalized, isBadge));
+            if (candidates.Count > TopCandidateCount)
+            {
+                int shortestIdx = 0;
+                for (int k = 1; k < candidates.Count; k++)
+                {
+                    if (candidates[k].Text.Length < candidates[shortestIdx].Text.Length)
+                    {
+                        shortestIdx = k;
+                    }
+                }
+                seen.Remove(candidates[shortestIdx].Text);
+                candidates.RemoveAt(shortestIdx);
+                minKeptLength = candidates.Min(c => c.Text.Length);
+            }
+            else if (candidates.Count == TopCandidateCount)
+            {
+                minKeptLength = candidates.Min(c => c.Text.Length);
+            }
+        }
+
+        if (activeCount <= FullScanLimit)
+        {
+            for (int r = 0; r < activeCount; r++)
+            {
+                ConsiderDisplayRow(r);
+            }
+            return candidates;
+        }
+
+        // Sample head, current viewport window, and a deterministic stride across large grids
+        // so double-click auto-fit stays instantaneous on 100k+ virtualized rows.
+        int headEnd = Math.Min(activeCount, HeadScanCount);
+        for (int r = 0; r < headEnd; r++)
+        {
+            ConsiderDisplayRow(r);
+        }
+
+        if (_renderedFirstVisible >= 0)
+        {
+            int vpStart = Math.Max(headEnd, _renderedFirstVisible - 20);
+            int vpEnd = Math.Min(activeCount, _renderedFirstVisible + 120);
+            for (int r = vpStart; r < vpEnd; r++)
+            {
+                ConsiderDisplayRow(r);
+            }
+        }
+
+        int tailCount = activeCount - headEnd;
+        int step = Math.Max(1, tailCount / StrideSampleCount);
+        for (int r = headEnd; r < activeCount; r += step)
+        {
+            ConsiderDisplayRow(r);
+        }
+
+        return candidates;
+    }
+
+    private (string? Text, bool IsBadge) GetCellDisplayTextForMeasure(int actualRowIndex, int colIdx, string colName)
+    {
+        if (_tableStore != null)
+        {
+            if (_tableStore.IsNull(actualRowIndex, colIdx))
+            {
+                return ("NULL", false);
+            }
+            if (_tableStore.IsBinaryColumn(colIdx))
+            {
+                var bytes = _tableStore.GetBinaryBytes(actualRowIndex, colIdx);
+                if (bytes != null && bytes.Length > BinaryDataHelper.ShortBinaryThreshold)
+                {
+                    return (FormatBinaryBadgeLabel(bytes), true);
+                }
+            }
+            return (_tableStore.FormatCellForDisplay(actualRowIndex, colIdx), false);
+        }
+
+        var rawCellVal = GetRawCellValue(actualRowIndex, colIdx, colName);
+        if (rawCellVal is byte[] legacyBytes && legacyBytes.Length > BinaryDataHelper.ShortBinaryThreshold)
+        {
+            return (FormatBinaryBadgeLabel(legacyBytes), true);
+        }
+        return (FormatCellValue(rawCellVal, colIdx) ?? "NULL", false);
+    }
+
+    private static string FormatBinaryBadgeLabel(byte[] bytes)
+    {
+        if (BinaryDataHelper.IsImage(bytes, out var imgFormat, out _))
+        {
+            return $"Image: {imgFormat}, {BinaryDataHelper.FormatFileSize(bytes.Length)}";
+        }
+        if (BinaryDataHelper.IsPdf(bytes))
+        {
+            return $"PDF: {BinaryDataHelper.FormatFileSize(bytes.Length)}";
+        }
+        return $"Binary: {BinaryDataHelper.FormatFileSize(bytes.Length)}";
+    }
+
+    private static string NormalizeMeasureSample(string? text)
+    {
+        if (string.IsNullOrEmpty(text)) return string.Empty;
+        const int MaxSampleChars = 500;
+        string trimmed = text.Length > MaxSampleChars ? text[..MaxSampleChars] : text;
+        if (trimmed.IndexOfAny(new[] { '\r', '\n', '\t' }) >= 0)
+        {
+            trimmed = trimmed.Replace("\r\n", " ").Replace('\r', ' ').Replace('\n', ' ').Replace('\t', ' ');
+        }
+        return trimmed.Trim();
     }
 
     private object? _lastDataRef;
@@ -1033,6 +1217,7 @@ else
             _lastComputedCount = -1;
             _shouldResetScroll = true;
             _columnWidths.Clear();
+            _columnRestoreWidths.Clear();
             _columnOrder.Clear();
             _sortedIndices = null;
             _filteredIndices = null;
@@ -1078,6 +1263,7 @@ else
             Columns.Clear();
             Rows.Clear();
             _columnWidths.Clear();
+            _columnRestoreWidths.Clear();
             _columnOrder.Clear();
         }
 

@@ -4943,11 +4943,16 @@ window.initGridColumnResizers = function (containerId, dotNetRef) {
 
     var isDragging = false;
     var hasMoved = false;
+    var hasCaptured = false;
+    var isAutoFitting = false;
     var startX = 0;
     var startWidth = 0;
     var currentTh = null;
     var currentColName = null;
     var currentPointerId = null;
+
+    var measureCanvas = document.createElement('canvas');
+    var measureCtx = measureCanvas.getContext('2d');
 
     var isReorderCandidate = false;
     var isReordering = false;
@@ -5056,6 +5061,18 @@ window.initGridColumnResizers = function (containerId, dotNetRef) {
         }
     }
 
+    function attachWindowDragListeners() {
+        window.addEventListener('pointermove', onPointerMove);
+        window.addEventListener('pointerup', onPointerUp);
+        window.addEventListener('pointercancel', onPointerUp);
+    }
+
+    function detachWindowDragListeners() {
+        window.removeEventListener('pointermove', onPointerMove);
+        window.removeEventListener('pointerup', onPointerUp);
+        window.removeEventListener('pointercancel', onPointerUp);
+    }
+
     function onPointerMove(e) {
         if (isReorderCandidate) {
             if (!isReordering) {
@@ -5080,17 +5097,39 @@ window.initGridColumnResizers = function (containerId, dotNetRef) {
             return;
         }
 
-        // Live dragging
-        if (Math.abs(e.clientX - startX) > 2) {
-            hasMoved = true;
-        }
+        if (e._gridResizeHandled) return;
+        e._gridResizeHandled = true;
 
         var deltaX = e.clientX - startX;
+        if (!hasMoved) {
+            if (Math.abs(deltaX) <= 2) {
+                return;
+            }
+            hasMoved = true;
+            // Capture only after real drag movement so clicks/dblclick still target the border element.
+            if (!hasCaptured && currentPointerId !== null) {
+                try {
+                    container.setPointerCapture(currentPointerId);
+                    hasCaptured = true;
+                } catch (err) {}
+            }
+            if (guide && currentTh) {
+                var cRectInit = container.getBoundingClientRect();
+                var thRectInit = currentTh.getBoundingClientRect();
+                var guideXInit = thRectInit.right - cRectInit.left + container.scrollLeft;
+                guide.style.left = Math.round(guideXInit) + 'px';
+                guide.style.top = '0px';
+                guide.style.height = table.offsetHeight + 'px';
+                guide.style.display = 'block';
+            }
+        }
+
         var minWidth = 50;
         var newWidth = Math.max(minWidth, Math.round(startWidth + deltaX));
 
         currentTh.style.width = newWidth + 'px';
         currentTh.style.minWidth = newWidth + 'px';
+        currentTh.style.maxWidth = Math.max(newWidth, 1200) + 'px';
 
         // Auto-scroll near container edges if table has horizontal overflow
         var cRect = container.getBoundingClientRect();
@@ -5118,25 +5157,15 @@ window.initGridColumnResizers = function (containerId, dotNetRef) {
 
             isDragging = true;
             hasMoved = false;
+            hasCaptured = false;
             startX = e.clientX;
             currentTh = colInfo.th;
             currentColName = colInfo.colName;
             startWidth = currentTh.getBoundingClientRect().width;
             currentPointerId = e.pointerId;
 
-            try { container.setPointerCapture(e.pointerId); } catch (err) {}
-
+            attachWindowDragListeners();
             document.body.classList.add('grid-col-resizing');
-
-            if (guide) {
-                var cRect = container.getBoundingClientRect();
-                var thRect = currentTh.getBoundingClientRect();
-                var guideX = thRect.right - cRect.left + container.scrollLeft;
-                guide.style.left = Math.round(guideX) + 'px';
-                guide.style.top = '0px';
-                guide.style.height = table.offsetHeight + 'px';
-                guide.style.display = 'block';
-            }
             return;
         }
 
@@ -5188,8 +5217,16 @@ window.initGridColumnResizers = function (containerId, dotNetRef) {
         }
 
         if (!isDragging) return;
+        if (e._gridResizeHandled) return;
+        e._gridResizeHandled = true;
 
-        try { container.releasePointerCapture(e.pointerId); } catch (err) {}
+        detachWindowDragListeners();
+
+        if (hasCaptured && currentPointerId !== null) {
+            try { container.releasePointerCapture(currentPointerId); } catch (err) {}
+        }
+        hasCaptured = false;
+        currentPointerId = null;
 
         if (guide) {
             guide.style.display = 'none';
@@ -5220,34 +5257,124 @@ window.initGridColumnResizers = function (containerId, dotNetRef) {
         autoFitColumn(colInfo);
     }
 
-    function autoFitColumn(colInfo) {
-        var th = colInfo.th;
-        var colIdx = th.cellIndex;
-        if (colIdx < 1) return;
+    function getCanvasFont(el, fallbackWeight, fallbackSize) {
+        if (!el) return (fallbackWeight || '400') + ' ' + (fallbackSize || '12.5px') + ' Inter, sans-serif';
+        var cs = window.getComputedStyle(el);
+        if (cs && cs.fontSize && cs.fontFamily) {
+            return (cs.fontStyle || 'normal') + ' ' + (cs.fontWeight || fallbackWeight || '400') + ' ' + cs.fontSize + ' ' + cs.fontFamily;
+        }
+        return (cs && cs.font) ? cs.font : ((fallbackWeight || '400') + ' ' + (fallbackSize || '12.5px') + ' Inter, sans-serif');
+    }
 
+    function measureTextWidth(text, fontStr) {
+        if (!text) return 0;
+        if (measureCtx) {
+            measureCtx.font = fontStr;
+            return measureCtx.measureText(text).width;
+        }
+        return text.length * 7.5;
+    }
+
+    function measureColumnTargetWidth(th, colIdx, colName, extraSamples) {
         var headerSpan = th.querySelector('.text-truncate');
-        var maxContentWidth = headerSpan ? (headerSpan.scrollWidth + 52) : (th.scrollWidth + 28);
+        var sortBtn = th.querySelector('.sort-btn');
+        var infoIcon = th.querySelector('i.bi-info-circle');
+        var headerFont = getCanvasFont(headerSpan || th, '600', '12.5px');
+        var headerText = colName || (headerSpan ? headerSpan.textContent.trim() : '');
+        var sortWidth = sortBtn ? Math.ceil(sortBtn.getBoundingClientRect().width) : 20;
+        var infoWidth = infoIcon ? 18 : 0;
+        var maxContentWidth = Math.ceil(measureTextWidth(headerText, headerFont)) + 16 + 8 + 12 + sortWidth + infoWidth + 8;
+
+        var sampleTd = table.querySelector('tbody tr td:not(.col-index):not([colspan])');
+        var tdStyle = sampleTd ? window.getComputedStyle(sampleTd) : null;
+        var cellFont = getCanvasFont(sampleTd || table, '400', '12.5px');
+        var padLeft = tdStyle ? (parseFloat(tdStyle.paddingLeft) || 8) : 8;
+        var padRight = tdStyle ? (parseFloat(tdStyle.paddingRight) || 8) : 8;
+        var cellPad = padLeft + padRight + 8;
+        var badgeExtra = 24;
 
         var rows = table.querySelectorAll('tbody tr');
-        var sampleCount = Math.min(rows.length, 120);
-        for (var i = 0; i < sampleCount; i++) {
-            var cell = rows[i].cells[colIdx];
-            if (cell) {
-                var cellWidth = cell.scrollWidth + 24;
-                if (cellWidth > maxContentWidth) {
-                    maxContentWidth = cellWidth;
+        for (var i = 0; i < rows.length; i++) {
+            var tr = rows[i];
+            if (!tr.cells || tr.cells.length <= 1) continue;
+            var cell = tr.cells[colIdx];
+            if (!cell) continue;
+            var badge = cell.querySelector('.badge');
+            var rawText = badge ? badge.textContent : cell.textContent;
+            var txt = rawText ? rawText.replace(/[\r\n\t]+/g, ' ').trim() : '';
+            if (!txt) continue;
+            var w = Math.ceil(measureTextWidth(txt, cellFont)) + cellPad + (badge ? badgeExtra : 0);
+            if (w > maxContentWidth) {
+                maxContentWidth = w;
+            }
+        }
+
+        if (Array.isArray(extraSamples)) {
+            for (var s = 0; s < extraSamples.length; s++) {
+                var item = extraSamples[s];
+                if (!item || !item.text) continue;
+                var sw = Math.ceil(measureTextWidth(item.text, cellFont)) + cellPad + (item.isBadge ? badgeExtra : 0);
+                if (sw > maxContentWidth) {
+                    maxContentWidth = sw;
                 }
             }
         }
 
-        var finalWidth = Math.max(60, Math.min(850, Math.round(maxContentWidth)));
-        th.style.width = finalWidth + 'px';
-        th.style.minWidth = finalWidth + 'px';
+        return Math.max(60, Math.min(1200, Math.round(maxContentWidth)));
+    }
 
+    function applyThWidth(th, widthPx) {
+        th.style.width = widthPx + 'px';
+        th.style.minWidth = widthPx + 'px';
+        th.style.maxWidth = Math.max(widthPx, 1200) + 'px';
+    }
+
+    function autoFitColumn(colInfo) {
+        if (isAutoFitting) return;
+        var th = colInfo.th;
+        var colIdx = th.cellIndex;
+        if (colIdx < 1) return;
+
+        var colName = colInfo.colName;
+        var dataColIndex = isNaN(colInfo.colIndex) ? (colIdx - 1) : colInfo.colIndex;
+        var currentWidth = Math.round(th.getBoundingClientRect().width);
         var ref = container._dotNetRef;
-        if (ref && typeof ref.invokeMethodAsync === 'function' && colInfo.colName) {
-            ref.invokeMethodAsync('SetColumnWidth', colInfo.colName, finalWidth);
+
+        if (ref && typeof ref.invokeMethodAsync === 'function' && colName) {
+            isAutoFitting = true;
+            ref.invokeMethodAsync('PrepareAutoFitColumn', dataColIndex, colName, currentWidth)
+                .then(function (plan) {
+                    if (!document.body.contains(th) || th.getAttribute('data-col-name') !== colName) {
+                        return;
+                    }
+                    if (plan && plan.isRestore && plan.width > 0) {
+                        applyThWidth(th, Math.round(plan.width));
+                        return;
+                    }
+                    var samples = plan && Array.isArray(plan.samples) ? plan.samples : [];
+                    var finalWidth = measureColumnTargetWidth(th, colIdx, colName, samples);
+                    if (Math.abs(finalWidth - currentWidth) <= 2) {
+                        return;
+                    }
+                    applyThWidth(th, finalWidth);
+                    if (container._dotNetRef === ref) {
+                        ref.invokeMethodAsync('CommitColumnAutoFit', colName, currentWidth, finalWidth).catch(function () {});
+                    }
+                })
+                .catch(function () {
+                    if (document.body.contains(th)) {
+                        var fallbackWidth = measureColumnTargetWidth(th, colIdx, colName, null);
+                        applyThWidth(th, fallbackWidth);
+                    }
+                })
+                .finally(function () {
+                    isAutoFitting = false;
+                });
+            return;
         }
+
+        var finalWidth = measureColumnTargetWidth(th, colIdx, colName, null);
+        applyThWidth(th, finalWidth);
     }
 
     function onPointerLeave() {
@@ -5264,6 +5391,7 @@ window.initGridColumnResizers = function (containerId, dotNetRef) {
     container.addEventListener('dblclick', onDblClick);
 
     container._cleanupResizers = function () {
+        detachWindowDragListeners();
         container.removeEventListener('pointermove', onPointerMove);
         container.removeEventListener('pointerdown', onPointerDown);
         container.removeEventListener('pointerup', onPointerUp);
