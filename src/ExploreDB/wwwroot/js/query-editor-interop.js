@@ -1640,6 +1640,7 @@ window.registerSqlAutocomplete = (tables, views, columns, sps, functions, dotNet
                 var clean = stripCommentsAndStrings(line);
                 var p = countParens(line);
                 
+                var parenDepthBeforeLine = parenDepth;
                 parenDepth += (p.close - p.open);
 
                 if (i < curLine) {
@@ -1663,7 +1664,7 @@ window.registerSqlAutocomplete = (tables, views, columns, sps, functions, dotNet
                     }
 
                     var nextLineClean = stripCommentsAndStrings(model.getLineContent(i + 1) || "");
-                    if (parenDepth <= 0 && stmtStarters.test(nextLineClean)) {
+                    if (parenDepthBeforeLine <= 0 && stmtStarters.test(nextLineClean)) {
                         var isSetOpNext = setOps.test(nextLineClean) || setOps.test(clean.trim());
                         if (!isSetOpNext) {
                             startLine = i + 1;
@@ -2673,6 +2674,189 @@ window.registerSqlAutocomplete = (tables, views, columns, sps, functions, dotNet
         };
     }
 
+    var openAboveClauseEndRegex = /(?:[,(=<>+\-*/%.\[]|::|\|\||\b(?:SELECT|DISTINCT|TOP|FROM|JOIN|INNER|LEFT|RIGHT|FULL|OUTER|CROSS|APPLY|ON|WHERE|AND|OR|NOT|IN|LIKE|BETWEEN|IS|EXISTS|ANY|ALL|SOME|SET|VALUES|HAVING|BY|ORDER|GROUP|INTO|INSERT|UPDATE|DELETE|MERGE|USING|WHEN|THEN|ELSE|CASE|AS|UNION|EXCEPT|INTERSECT|EXEC|EXECUTE|WITH|OVER|PARTITION|OUTPUT|CAST|CONVERT))\s*$/i;
+    var sqlStarterKeywordsList = [
+        'SELECT', 'INSERT INTO', 'UPDATE', 'DELETE', 'WITH',
+        'EXEC', 'DECLARE', 'CREATE', 'ALTER', 'DROP', 'MERGE', 'BEGIN TRANSACTION', 'USE'
+    ];
+
+    function isClauseSqlSnippet(code) {
+        return /^\s*(?:WHERE|AND|OR|ON|HAVING|GROUP\s+BY|ORDER\s+BY|(?:(?:INNER|LEFT|RIGHT|FULL(?:\s+OUTER)?|CROSS)\s+)?JOIN|UNION(?:\s+ALL)?|EXCEPT|INTERSECT|SET)\b/i.test(code || "");
+    }
+
+    function inspectSqlBlockAbove(rawAbove) {
+        var len = (rawAbove || "").length;
+        var inSingleQuote = false;
+        var inBlockComment = false;
+        var inLineComment = false;
+        var inBracket = false;
+        var inDoubleQuote = false;
+        var parenDepth = 0;
+        var cleanChars = [];
+
+        for (var i = 0; i < len; i++) {
+            var ch = rawAbove[i];
+            var next = i + 1 < len ? rawAbove[i + 1] : '';
+
+            if (inLineComment) {
+                if (ch === '\n' || ch === '\r') {
+                    inLineComment = false;
+                    cleanChars.push(ch);
+                }
+                continue;
+            }
+            if (inBlockComment) {
+                if (ch === '*' && next === '/') {
+                    inBlockComment = false;
+                    cleanChars.push(' ');
+                    i++;
+                } else if (ch === '\n' || ch === '\r') {
+                    cleanChars.push(ch);
+                }
+                continue;
+            }
+            if (inSingleQuote) {
+                if (ch === "'") {
+                    if (next === "'") {
+                        i++;
+                    } else {
+                        inSingleQuote = false;
+                        cleanChars.push("'");
+                    }
+                }
+                continue;
+            }
+            if (inBracket) {
+                cleanChars.push(ch);
+                if (ch === ']') {
+                    if (next === ']') {
+                        cleanChars.push(next);
+                        i++;
+                    } else {
+                        inBracket = false;
+                    }
+                }
+                continue;
+            }
+            if (inDoubleQuote) {
+                cleanChars.push(ch);
+                if (ch === '"') {
+                    if (next === '"') {
+                        cleanChars.push(next);
+                        i++;
+                    } else {
+                        inDoubleQuote = false;
+                    }
+                }
+                continue;
+            }
+
+            if (ch === '-' && next === '-') {
+                inLineComment = true;
+                i++;
+                continue;
+            }
+            if (ch === '/' && next === '*') {
+                inBlockComment = true;
+                i++;
+                continue;
+            }
+            if (ch === "'") {
+                inSingleQuote = true;
+                cleanChars.push("'");
+                continue;
+            }
+            if (ch === '[') {
+                inBracket = true;
+                cleanChars.push(ch);
+                continue;
+            }
+            if (ch === '"') {
+                inDoubleQuote = true;
+                cleanChars.push(ch);
+                continue;
+            }
+
+            if (ch === '(') parenDepth++;
+            else if (ch === ')') parenDepth--;
+            cleanChars.push(ch);
+        }
+
+        return {
+            unclosed: inSingleQuote || inBlockComment || inBracket || inDoubleQuote,
+            parenDepth: parenDepth,
+            cleanAbove: cleanChars.join('')
+        };
+    }
+
+    function isNewLineStatementBoundary(model, position, stmtContext, textBeforeCursor, hasExplicitDotOnLine) {
+        if (!stmtContext || position.lineNumber <= stmtContext.startLineNumber) return false;
+        if (hasExplicitDotOnLine) return false;
+        if (!/^\s*[a-zA-Z0-9_]*$/.test(textBeforeCursor || "")) return false;
+
+        var prevLineIdx = position.lineNumber - 1;
+        var prevLineLen = (model.getLineContent(prevLineIdx) || "").length;
+
+        // Inspect from the most recent GO batch separator (capped for huge files) to detect
+        // unclosed strings, block comments, or enclosing parens such as inside a CTE before ')'.
+        var batchStartLine = Math.max(1, prevLineIdx - 200);
+        for (var bi = prevLineIdx; bi >= batchStartLine; bi--) {
+            if (/^\s*GO(?:\s+\d+)?\s*(?:--.*)?$/i.test(model.getLineContent(bi) || "")) {
+                batchStartLine = bi + 1;
+                break;
+            }
+        }
+        if (batchStartLine <= prevLineIdx) {
+            var batchRawAbove = model.getValueInRange({
+                startLineNumber: batchStartLine,
+                startColumn: 1,
+                endLineNumber: prevLineIdx,
+                endColumn: prevLineLen + 1
+            });
+            var batchInspected = inspectSqlBlockAbove(batchRawAbove);
+            if (batchInspected.unclosed || batchInspected.parenDepth > 0) return false;
+        }
+
+        var startLine = Math.max(1, stmtContext.startLineNumber);
+        var startCol = Math.max(1, stmtContext.startColumn || 1);
+        var rawAbove = model.getValueInRange({
+            startLineNumber: startLine,
+            startColumn: startCol,
+            endLineNumber: prevLineIdx,
+            endColumn: prevLineLen + 1
+        });
+
+        var inspected = inspectSqlBlockAbove(rawAbove);
+        if (inspected.unclosed || inspected.parenDepth !== 0) return false;
+
+        var cleanAboveTrim = inspected.cleanAbove.trim();
+        if (!cleanAboveTrim) return false;
+
+        if (/^(?:;\s*)?INSERT(?:\s+INTO)?\s+(?:\[?[a-zA-Z0-9_]+\]?\.)*\[?[a-zA-Z0-9_]+\]?(?:\s*\([\s\S]*?\))?\s*$/i.test(cleanAboveTrim)) {
+            return false;
+        }
+        if (/^(?:;\s*)?UPDATE\b/i.test(cleanAboveTrim) && !/\bSET\b/i.test(cleanAboveTrim)) {
+            return false;
+        }
+        if (/^(?:;\s*)?MERGE\b/i.test(cleanAboveTrim) && !/\bWHEN\b/i.test(cleanAboveTrim)) {
+            return false;
+        }
+
+        var aboveLines = inspected.cleanAbove.split(/\r?\n/);
+        var lastNonEmptyAbove = "";
+        for (var li = aboveLines.length - 1; li >= 0; li--) {
+            var trimmed = aboveLines[li].trim();
+            if (trimmed) {
+                lastNonEmptyAbove = trimmed;
+                break;
+            }
+        }
+        if (!lastNonEmptyAbove) return false;
+        if (/;\s*$/.test(lastNonEmptyAbove)) return true;
+
+        return !openAboveClauseEndRegex.test(lastNonEmptyAbove);
+    }
+
     monaco.languages.registerCompletionItemProvider('sql', {
         triggerCharacters: ['.', "'", '[', ']', ' '],
         provideCompletionItems: function(model, position, context) {
@@ -2812,30 +2996,10 @@ window.registerSqlAutocomplete = (tables, views, columns, sps, functions, dotNet
             var suggestions = [];
 
             var isMidQueryClause = clauseInfo.clause !== 'SELECT' || hasBlockTableRefs || clauseInfo.inParens;
-            var hasStartedSelect = /^\s*SELECT\b/i.test(scopeInfo.scopeUntilCursorMasked);
-            if (!isInsertContext && !isOnContext && !hasExplicitDotOnLine && !isMidQueryClause && !hasStartedSelect) {
-                if (window.sqlSnippets && window.sqlSnippets.length > 0) {
-                    window.sqlSnippets.forEach(function(s) {
-                        suggestions.push({
-                            label: s.shortcut,
-                            kind: monaco.languages.CompletionItemKind.Snippet,
-                            insertText: s.code,
-                            documentation: s.code,
-                            insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
-                            sortText: '0000_0_' + s.shortcut
-                        });
-                    });
-                } else {
-                    suggestions.push({
-                        label: 'ssf',
-                        kind: monaco.languages.CompletionItemKind.Snippet,
-                        insertText: 'SELECT * FROM $0',
-                        documentation: 'SELECT * FROM snippet',
-                        insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
-                        sortText: '0000_0_ssf'
-                    });
-                }
-            }
+            var hasStartedStatement = /^\s*(?:SELECT|INSERT|UPDATE|DELETE|MERGE|WITH|EXEC|EXECUTE|CREATE|ALTER|DROP|TRUNCATE|DECLARE|SET|USE)\b/i.test(scopeInfo.scopeUntilCursorMasked);
+            var canStartNewStmt = isNewLineStatementBoundary(model, position, stmtContext, textBeforeCursor, hasExplicitDotOnLine);
+            var isFreshStatementContext = !isInsertContext && !isOnContext && !hasExplicitDotOnLine && !isMidQueryClause && !hasStartedStatement;
+            var canShowAllSnippets = isFreshStatementContext || canStartNewStmt;
 
             // PRIORITY CHECK: Suppress suggestions when typing a short/explicit table alias on the same line,
             // while allowing 3+ char clause prefixes (e.g., FROM Orders WHE -> WHERE).
@@ -2932,6 +3096,57 @@ window.registerSqlAutocomplete = (tables, views, columns, sps, functions, dotNet
                 suggestColumns = true;
                 suggestSps = false;
                 suggestKeywords = false;
+            }
+
+            var allowMidQueryClauseSnippets = !canShowAllSnippets
+                && !activeExecProc
+                && !isInsertContext
+                && !isOnContext
+                && !hasExplicitDotOnLine
+                && !clauseInfo.inParens
+                && suggestKeywords
+                && !suggestTables
+                && clauseInfo.clause !== 'SELECT'
+                && clauseInfo.clause !== 'INSERT_COLUMNS'
+                && clauseInfo.clause !== 'VALUES'
+                && (
+                    clauseInfo.clause === 'FROM'
+                    || clauseInfo.clause === 'JOIN'
+                    || clauseInfo.clause === 'GROUP BY'
+                    || clauseInfo.clause === 'DELETE'
+                    || clauseInfo.clause === 'UPDATE'
+                    || ((clauseInfo.clause === 'WHERE' || clauseInfo.clause === 'HAVING' || clauseInfo.clause === 'ON' || clauseInfo.clause === 'SET') && clauseInfo.hasExpression)
+                );
+
+            if (canShowAllSnippets || allowMidQueryClauseSnippets) {
+                if (window.sqlSnippets && window.sqlSnippets.length > 0) {
+                    window.sqlSnippets.forEach(function(s) {
+                        if (!canShowAllSnippets && !isClauseSqlSnippet(s.code)) return;
+                        suggestions.push({
+                            label: s.shortcut,
+                            kind: monaco.languages.CompletionItemKind.Snippet,
+                            insertText: s.code,
+                            filterText: s.shortcut,
+                            range: replaceRange,
+                            detail: s.description || 'Snippet',
+                            documentation: s.code,
+                            insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+                            sortText: '0000_0_' + s.shortcut
+                        });
+                    });
+                } else if (canShowAllSnippets) {
+                    suggestions.push({
+                        label: 'ssf',
+                        kind: monaco.languages.CompletionItemKind.Snippet,
+                        insertText: 'SELECT * FROM $0',
+                        filterText: 'ssf',
+                        range: replaceRange,
+                        detail: 'SELECT * FROM',
+                        documentation: 'SELECT * FROM snippet',
+                        insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+                        sortText: '0000_0_ssf'
+                    });
+                }
             }
 
             var autoAlias = (window.userSettings ? window.userSettings.autoGenerateAliases !== false : true) &&
@@ -3391,7 +3606,7 @@ window.registerSqlAutocomplete = (tables, views, columns, sps, functions, dotNet
                 }
             }
 
-            if (activeExecProc && activeExecProc.matchedSp && Array.isArray(activeExecProc.matchedSp.parameters)) {
+            if (activeExecProc && (!canStartNewStmt || /^\s*@/.test(textBeforeCursor)) && activeExecProc.matchedSp && Array.isArray(activeExecProc.matchedSp.parameters)) {
                 var afterCommaSeg = activeExecProc.afterProc.split(',').pop() || "";
                 var awaitingParamValue = /=/.test(afterCommaSeg);
                 if (!awaitingParamValue) {
@@ -3443,7 +3658,7 @@ window.registerSqlAutocomplete = (tables, views, columns, sps, functions, dotNet
                 });
             }
 
-            var isExplicitSpPrefix = !activeExecProc && (fullTypedWord.toLowerCase().startsWith('sp_') || fullTypedWord.toLowerCase() === 'sp');
+            var isExplicitSpPrefix = (!activeExecProc || canStartNewStmt) && (fullTypedWord.toLowerCase().startsWith('sp_') || fullTypedWord.toLowerCase() === 'sp');
             if (suggestSps || isExplicitSpPrefix) {
                 systemProcedures.forEach(sp => {
                     var item = {
@@ -3507,8 +3722,17 @@ window.registerSqlAutocomplete = (tables, views, columns, sps, functions, dotNet
                 });
             }
 
-            if (suggestKeywords) {
-                var sqlKeywordsList = getContextualKeywords(clauseInfo);
+            if (suggestKeywords || canStartNewStmt || isFreshStatementContext) {
+                var sqlKeywordsList = suggestKeywords ? getContextualKeywords(clauseInfo).slice() : [];
+                if (canStartNewStmt || isFreshStatementContext) {
+                    var seenKwSet = new Set(sqlKeywordsList.map(function(k) { return k.toUpperCase(); }));
+                    sqlStarterKeywordsList.forEach(function(sk) {
+                        if (!seenKwSet.has(sk.toUpperCase())) {
+                            seenKwSet.add(sk.toUpperCase());
+                            sqlKeywordsList.push(sk);
+                        }
+                    });
+                }
                 sqlKeywordsList.forEach(function(kw, kwIdx) {
                     suggestions.push({
                         label: kw,
