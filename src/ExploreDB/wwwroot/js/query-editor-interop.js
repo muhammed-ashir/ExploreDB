@@ -5387,9 +5387,12 @@ window.initGridColumnResizers = function (containerId, dotNetRef) {
     }
 
     function onKeyDown(e) {
-        if (!e || e.altKey || e.shiftKey) return;
-        if (!(e.ctrlKey || e.metaKey)) return;
+        if (!e || e.altKey) return;
         if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+
+        var isJump = (e.ctrlKey || e.metaKey) && !e.shiftKey;
+        var isStep = e.shiftKey && !(e.ctrlKey || e.metaKey);
+        if (!isJump && !isStep) return;
 
         var target = e.target;
         if (target) {
@@ -5405,11 +5408,15 @@ window.initGridColumnResizers = function (containerId, dotNetRef) {
         e.preventDefault();
         e.stopPropagation();
 
-        if (e.key === 'ArrowLeft') {
-            container.scrollLeft = 0;
-        } else {
-            container.scrollLeft = Math.max(0, container.scrollWidth - container.clientWidth);
+        var maxScrollLeft = Math.max(0, container.scrollWidth - container.clientWidth);
+        if (isJump) {
+            container.scrollLeft = (e.key === 'ArrowLeft') ? 0 : maxScrollLeft;
+            return;
         }
+
+        var stepPx = 140;
+        var delta = (e.key === 'ArrowLeft') ? -stepPx : stepPx;
+        container.scrollLeft = Math.max(0, Math.min(maxScrollLeft, container.scrollLeft + delta));
     }
 
     container.addEventListener('pointermove', onPointerMove);
