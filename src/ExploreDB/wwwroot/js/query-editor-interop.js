@@ -5154,6 +5154,9 @@ window.initGridColumnResizers = function (containerId, dotNetRef) {
         if (colInfo && colInfo.th) {
             e.preventDefault();
             e.stopPropagation();
+            if (document.activeElement !== container && typeof container.focus === 'function') {
+                try { container.focus({ preventScroll: true }); } catch (err) {}
+            }
 
             isDragging = true;
             hasMoved = false;
@@ -5383,12 +5386,39 @@ window.initGridColumnResizers = function (containerId, dotNetRef) {
         }
     }
 
+    function onKeyDown(e) {
+        if (!e || e.altKey || e.shiftKey) return;
+        if (!(e.ctrlKey || e.metaKey)) return;
+        if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+
+        var target = e.target;
+        if (target) {
+            var tag = target.tagName;
+            if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) {
+                return;
+            }
+            if (target.closest && target.closest('.monaco-editor')) {
+                return;
+            }
+        }
+
+        e.preventDefault();
+        e.stopPropagation();
+
+        if (e.key === 'ArrowLeft') {
+            container.scrollLeft = 0;
+        } else {
+            container.scrollLeft = Math.max(0, container.scrollWidth - container.clientWidth);
+        }
+    }
+
     container.addEventListener('pointermove', onPointerMove);
     container.addEventListener('pointerdown', onPointerDown);
     container.addEventListener('pointerup', onPointerUp);
     container.addEventListener('pointercancel', onPointerUp);
     container.addEventListener('pointerleave', onPointerLeave);
     container.addEventListener('dblclick', onDblClick);
+    container.addEventListener('keydown', onKeyDown);
 
     container._cleanupResizers = function () {
         detachWindowDragListeners();
@@ -5398,6 +5428,7 @@ window.initGridColumnResizers = function (containerId, dotNetRef) {
         container.removeEventListener('pointercancel', onPointerUp);
         container.removeEventListener('pointerleave', onPointerLeave);
         container.removeEventListener('dblclick', onDblClick);
+        container.removeEventListener('keydown', onKeyDown);
         container._hasGridResizer = false;
         container._dotNetRef = null;
     };
