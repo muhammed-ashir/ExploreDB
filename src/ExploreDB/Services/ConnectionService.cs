@@ -198,6 +198,9 @@ public class ConnectionService
                     UseWindowsAuth = authMode == "Windows",
                     Username = userId,
                     Database = builder.InitialCatalog ?? string.Empty,
+                    Encrypt = GetEncryptMode(builder),
+                    TrustServerCertificate = builder.TrustServerCertificate,
+                    ConnectTimeout = builder.ConnectTimeout,
                     ConnectionString = connString
                 };
             }
@@ -205,6 +208,34 @@ public class ConnectionService
         catch { }
 
         return null;
+    }
+
+    public static SqlConnectionEncryptOption ParseEncryptOption(string? encryptMode)
+    {
+        if (string.IsNullOrWhiteSpace(encryptMode)) return SqlConnectionEncryptOption.Mandatory;
+        if (encryptMode.Equals("Optional", StringComparison.OrdinalIgnoreCase) ||
+            encryptMode.Equals("False", StringComparison.OrdinalIgnoreCase))
+        {
+            return SqlConnectionEncryptOption.Optional;
+        }
+        if (encryptMode.Equals("Strict", StringComparison.OrdinalIgnoreCase))
+        {
+            return SqlConnectionEncryptOption.Strict;
+        }
+        return SqlConnectionEncryptOption.Mandatory;
+    }
+
+    public static string NormalizeEncryptMode(string? encryptMode)
+        => FormatEncryptOption(ParseEncryptOption(encryptMode));
+
+    public static string GetEncryptMode(SqlConnectionStringBuilder builder)
+        => FormatEncryptOption(builder.Encrypt);
+
+    private static string FormatEncryptOption(SqlConnectionEncryptOption option)
+    {
+        if (option == SqlConnectionEncryptOption.Optional) return "Optional";
+        if (option == SqlConnectionEncryptOption.Strict) return "Strict";
+        return "Mandatory";
     }
 
     public void PrewarmConnection(string connString)
@@ -253,6 +284,9 @@ public class ConnectionService
             {
                 existingActive.ConnectionString = connString;
                 existingActive.Database = builder.InitialCatalog;
+                existingActive.Encrypt = GetEncryptMode(builder);
+                existingActive.TrustServerCertificate = builder.TrustServerCertificate;
+                existingActive.ConnectTimeout = builder.ConnectTimeout;
             }
             else
             {
@@ -275,6 +309,9 @@ public class ConnectionService
                         UseWindowsAuth = saved.UseWindowsAuth,
                         Username = saved.Username,
                         Database = builder.InitialCatalog,
+                        Encrypt = GetEncryptMode(builder),
+                        TrustServerCertificate = builder.TrustServerCertificate,
+                        ConnectTimeout = builder.ConnectTimeout,
                         ConnectionString = connString,
                         LastUsed = DateTime.Now
                     });
@@ -286,8 +323,13 @@ public class ConnectionService
                         Id = Guid.NewGuid().ToString(),
                         Name = server,
                         Server = server,
+                        AuthType = GetAuthMode(builder),
+                        UseWindowsAuth = builder.IntegratedSecurity,
                         Username = userId,
                         Database = builder.InitialCatalog,
+                        Encrypt = GetEncryptMode(builder),
+                        TrustServerCertificate = builder.TrustServerCertificate,
+                        ConnectTimeout = builder.ConnectTimeout,
                         ConnectionString = connString,
                         LastUsed = DateTime.Now
                     });
@@ -404,7 +446,18 @@ public class ConnectionService
         OnConnectionChanged?.Invoke();
     }
 
-    public void UpsertConnection(string id, string name, string server, string authType, string username, string password, string database, string connString)
+    public void UpsertConnection(
+        string id,
+        string name,
+        string server,
+        string authType,
+        string username,
+        string password,
+        string database,
+        string connString,
+        string? encrypt = null,
+        bool trustServerCertificate = true,
+        int? connectTimeout = null)
     {
         if (authType == "Windows")
         {
@@ -412,15 +465,24 @@ public class ConnectionService
             password = "";
         }
 
+        string normalizedDb = database?.Trim() ?? string.Empty;
+        string normalizedEncrypt = NormalizeEncryptMode(encrypt);
+        bool effectiveTrust = normalizedEncrypt == "Strict" ? false : trustServerCertificate;
+        int? effectiveTimeout = (connectTimeout.HasValue && connectTimeout.Value > 0) ? connectTimeout.Value : null;
+
         var existing = SavedConnections.FirstOrDefault(c => c.Id == id);
         if (existing != null)
         {
             existing.Name = name;
             existing.Server = server;
             existing.AuthType = authType;
+            existing.UseWindowsAuth = authType == "Windows";
             existing.Username = username;
             existing.Password = password;
-            existing.Database = database;
+            existing.Database = normalizedDb;
+            existing.Encrypt = normalizedEncrypt;
+            existing.TrustServerCertificate = effectiveTrust;
+            existing.ConnectTimeout = effectiveTimeout;
             existing.ConnectionString = connString;
             existing.LastUsed = DateTime.Now;
         }
@@ -432,9 +494,13 @@ public class ConnectionService
                 Name = string.IsNullOrWhiteSpace(name) ? "Unnamed Connection" : name,
                 Server = server,
                 AuthType = authType,
+                UseWindowsAuth = authType == "Windows",
                 Username = username,
                 Password = password,
-                Database = database,
+                Database = normalizedDb,
+                Encrypt = normalizedEncrypt,
+                TrustServerCertificate = effectiveTrust,
+                ConnectTimeout = effectiveTimeout,
                 ConnectionString = connString,
                 LastUsed = DateTime.Now
             });
@@ -443,24 +509,39 @@ public class ConnectionService
         OnSavedConnectionsChanged?.Invoke();
     }
 
-    public string BuildConnectionString(string server, string authType, string username, string password, string database = "")
+    public string BuildConnectionString(
+        string server,
+        string authType,
+        string username,
+        string password,
+        string database = "",
+        string? encrypt = null,
+        bool trustServerCertificate = true,
+        int? connectTimeout = null)
     {
+        var encryptOption = ParseEncryptOption(encrypt);
+        int defaultTimeout = string.Equals(authType, "EntraMfa", StringComparison.OrdinalIgnoreCase) ? 60 : 15;
+        int effectiveTimeout = (connectTimeout.HasValue && connectTimeout.Value > 0)
+            ? connectTimeout.Value
+            : defaultTimeout;
+
         var builder = new SqlConnectionStringBuilder
         {
             DataSource = server,
-            TrustServerCertificate = true, // Helpful for local dev
+            Encrypt = encryptOption,
+            // Strict TLS (TDS 8.0) rejects TrustServerCertificate=true in SqlClient.
+            TrustServerCertificate = encryptOption == SqlConnectionEncryptOption.Strict ? false : trustServerCertificate,
+            ConnectTimeout = effectiveTimeout,
             PacketSize = 32767
         };
 
         if (authType == "Windows")
         {
             builder.IntegratedSecurity = true;
-            builder.ConnectTimeout = 15;
         }
         else if (authType == "EntraMfa")
         {
             builder.Authentication = SqlAuthenticationMethod.ActiveDirectoryInteractive;
-            builder.ConnectTimeout = 60;
             if (!string.IsNullOrWhiteSpace(username))
             {
                 builder.UserID = username;
@@ -470,39 +551,131 @@ public class ConnectionService
         {
             builder.UserID = username;
             builder.Password = password;
-            builder.ConnectTimeout = 15;
         }
 
         if (!string.IsNullOrWhiteSpace(database))
         {
-            builder.InitialCatalog = database;
+            builder.InitialCatalog = database.Trim();
         }
 
         return builder.ConnectionString;
     }
 
-    public async Task<List<string>> GetDatabasesAsync(string server, string authType, string username, string password)
+    public async Task<(List<string> Databases, bool EnumeratedFromServer, string? ErrorMessage)> TryFetchAccessibleDatabasesAsync(
+        string connString,
+        bool includeFallbackInitialCatalog = true,
+        int? probeTimeoutSeconds = null,
+        CancellationToken cancellationToken = default)
     {
-        var connString = BuildConnectionString(server, authType, username, password, "master");
         var databases = new List<string>();
+        if (string.IsNullOrWhiteSpace(connString))
+        {
+            return (databases, false, "Connection string is empty.");
+        }
+
+        SqlConnectionStringBuilder baseBuilder;
         try
         {
-            using var conn = new SqlConnection(connString);
-            await conn.OpenAsync();
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = "SELECT name FROM sys.databases WHERE state = 0 ORDER BY name";
-            using var reader = await cmd.ExecuteReaderAsync();
-            while (await reader.ReadAsync())
-            {
-                databases.Add(reader.GetString(0));
-            }
+            baseBuilder = new SqlConnectionStringBuilder(connString);
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"Error fetching databases: {ex.Message}");
-            throw;
+            return (databases, false, ex.Message);
         }
-        return databases;
+
+        bool isEntraMfa = baseBuilder.Authentication == SqlAuthenticationMethod.ActiveDirectoryInteractive;
+        string initialCatalog = baseBuilder.InitialCatalog?.Trim() ?? string.Empty;
+        string? lastError = null;
+
+        async Task<bool> QueryCatalogAsync(string catalogOverride, bool useOverride)
+        {
+            var probeBuilder = new SqlConnectionStringBuilder(baseBuilder.ConnectionString);
+            if (useOverride)
+            {
+                probeBuilder.InitialCatalog = catalogOverride;
+            }
+            if (probeTimeoutSeconds.HasValue && probeTimeoutSeconds.Value > 0 && !isEntraMfa)
+            {
+                probeBuilder.ConnectTimeout = Math.Min(probeBuilder.ConnectTimeout, probeTimeoutSeconds.Value);
+            }
+
+            using var conn = new SqlConnection(probeBuilder.ConnectionString);
+            await conn.OpenAsync(cancellationToken);
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT name FROM sys.databases WHERE state = 0 ORDER BY name";
+            using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                var dbName = reader.GetString(0);
+                if (!databases.Contains(dbName, StringComparer.OrdinalIgnoreCase))
+                {
+                    databases.Add(dbName);
+                }
+            }
+            return true;
+        }
+
+        bool enumerated = false;
+        try
+        {
+            enumerated = await QueryCatalogAsync("master", useOverride: true);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            lastError = ex.Message;
+        }
+
+        if (!enumerated && !string.Equals(initialCatalog, "master", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                enumerated = await QueryCatalogAsync(string.Empty, useOverride: false);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex)
+            {
+                lastError = ex.Message;
+            }
+        }
+
+        if (includeFallbackInitialCatalog &&
+            !string.IsNullOrWhiteSpace(initialCatalog) &&
+            !databases.Contains(initialCatalog, StringComparer.OrdinalIgnoreCase))
+        {
+            databases.Add(initialCatalog);
+        }
+
+        return (databases, enumerated, enumerated ? null : lastError);
+    }
+
+    public async Task<List<string>> GetDatabasesAsync(
+        string server,
+        string authType,
+        string username,
+        string password,
+        string database = "",
+        string? encrypt = null,
+        bool trustServerCertificate = true,
+        int? connectTimeout = null,
+        CancellationToken cancellationToken = default)
+    {
+        var connString = BuildConnectionString(server, authType, username, password, database, encrypt, trustServerCertificate, connectTimeout);
+        var result = await TryFetchAccessibleDatabasesAsync(connString, includeFallbackInitialCatalog: false, cancellationToken: cancellationToken);
+        if (!result.EnumeratedFromServer)
+        {
+            throw new InvalidOperationException(result.ErrorMessage ?? "Could not enumerate databases on the server.");
+        }
+        return result.Databases;
+    }
+
+    public static bool IsDatabaseScopeConnectionHintError(string? errorMessage)
+    {
+        if (string.IsNullOrWhiteSpace(errorMessage)) return false;
+        return errorMessage.Contains("Cannot open database", StringComparison.OrdinalIgnoreCase) ||
+               errorMessage.Contains("Cannot open user default database", StringComparison.OrdinalIgnoreCase) ||
+               errorMessage.Contains("Login failed for user", StringComparison.OrdinalIgnoreCase) ||
+               errorMessage.Contains("Cannot open server", StringComparison.OrdinalIgnoreCase);
     }
 
     public enum ImportConflictPolicy
@@ -534,6 +707,9 @@ public class ConnectionService
         public string Username { get; set; } = string.Empty;
         public string Password { get; set; } = string.Empty;
         public string Database { get; set; } = string.Empty;
+        public string Encrypt { get; set; } = "Mandatory";
+        public bool TrustServerCertificate { get; set; } = true;
+        public int? ConnectTimeout { get; set; }
     }
 
     private static readonly byte[] ExportKey = SHA256.HashData(Encoding.UTF8.GetBytes("ExploreDB::SecureConnectionProfileExportKey::2026!#@"));
@@ -627,7 +803,10 @@ public class ConnectionService
                 UseWindowsAuth = c.UseWindowsAuth,
                 Username = c.Username,
                 Password = includePasswords ? EncryptPassword(c.Password) : string.Empty,
-                Database = c.Database
+                Database = c.Database,
+                Encrypt = c.Encrypt,
+                TrustServerCertificate = c.TrustServerCertificate,
+                ConnectTimeout = c.ConnectTimeout
             }).ToList()
         };
 
@@ -692,7 +871,10 @@ public class ConnectionService
                             UseWindowsAuth = c.UseWindowsAuth,
                             Username = c.Username,
                             Password = c.Password,
-                            Database = c.Database
+                            Database = c.Database,
+                            Encrypt = c.Encrypt,
+                            TrustServerCertificate = c.TrustServerCertificate,
+                            ConnectTimeout = c.ConnectTimeout
                         }).ToList();
                     }
                 }
@@ -721,6 +903,9 @@ public class ConnectionService
             string username = item.Username?.Trim() ?? string.Empty;
             string password = DecryptPassword(item.Password ?? string.Empty);
             string database = item.Database?.Trim() ?? string.Empty;
+            string encrypt = NormalizeEncryptMode(item.Encrypt);
+            bool trustServerCertificate = encrypt == "Strict" ? false : item.TrustServerCertificate;
+            int? connectTimeout = (item.ConnectTimeout.HasValue && item.ConnectTimeout.Value > 0) ? item.ConnectTimeout.Value : null;
 
             var existing = SavedConnections.FirstOrDefault(c => 
                 string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase) ||
@@ -746,7 +931,10 @@ public class ConnectionService
                         existing.Password = password;
                     }
                     existing.Database = database;
-                    existing.ConnectionString = BuildConnectionString(server, authType, username, existing.Password, database);
+                    existing.Encrypt = encrypt;
+                    existing.TrustServerCertificate = trustServerCertificate;
+                    existing.ConnectTimeout = connectTimeout;
+                    existing.ConnectionString = BuildConnectionString(server, authType, username, existing.Password, database, encrypt, trustServerCertificate, connectTimeout);
                     existing.LastUsed = DateTime.Now;
                     updated++;
                     continue;
@@ -765,7 +953,7 @@ public class ConnectionService
                 }
             }
 
-            string connStr = BuildConnectionString(server, authType, username, password, database);
+            string connStr = BuildConnectionString(server, authType, username, password, database, encrypt, trustServerCertificate, connectTimeout);
             SavedConnections.Add(new SavedConnection
             {
                 Id = Guid.NewGuid().ToString(),
@@ -776,6 +964,9 @@ public class ConnectionService
                 Username = username,
                 Password = password,
                 Database = database,
+                Encrypt = encrypt,
+                TrustServerCertificate = trustServerCertificate,
+                ConnectTimeout = connectTimeout,
                 ConnectionString = connStr,
                 LastUsed = DateTime.Now
             });
@@ -832,6 +1023,7 @@ public class ConnectionService
                         foreach (var c in data.SavedConnections)
                         {
                             if (string.IsNullOrEmpty(c.Id)) c.Id = Guid.NewGuid().ToString();
+                            c.Encrypt = NormalizeEncryptMode(c.Encrypt);
                         }
                         SavedConnections = data.SavedConnections;
                     }
@@ -862,6 +1054,9 @@ public class ConnectionService
         public string Username { get; set; } = string.Empty;
         public string Password { get; set; } = string.Empty;
         public string Database { get; set; } = string.Empty;
+        public string Encrypt { get; set; } = "Mandatory";
+        public bool TrustServerCertificate { get; set; } = true;
+        public int? ConnectTimeout { get; set; }
         public string ConnectionString { get; set; } = string.Empty;
         public DateTime LastUsed { get; set; } = DateTime.Now;
     }

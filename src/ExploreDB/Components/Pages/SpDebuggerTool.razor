@@ -1714,51 +1714,29 @@
 
         try
         {
-            await Task.Run(async () =>
-            {
-                bool fetched = false;
-                try
-                {
-                    var masterBuilder = new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(targetConn)
-                    {
-                        InitialCatalog = "master",
-                        ConnectTimeout = 4
-                    };
-                    using var conn = new Microsoft.Data.SqlClient.SqlConnection(masterBuilder.ConnectionString);
-                    await conn.OpenAsync();
-                    using var cmd = conn.CreateCommand();
-                    cmd.CommandText = "SELECT name FROM sys.databases WHERE state = 0 ORDER BY name";
-                    using var reader = await cmd.ExecuteReaderAsync();
-                    while (await reader.ReadAsync())
-                    {
-                        dbs.Add(reader.GetString(0));
-                    }
-                    fetched = true;
-                }
-                catch { }
-
-                if (!fetched)
-                {
-                    try
-                    {
-                        using var conn = new Microsoft.Data.SqlClient.SqlConnection(targetConn);
-                        await conn.OpenAsync();
-                        using var cmd = conn.CreateCommand();
-                        cmd.CommandText = "SELECT name FROM sys.databases WHERE state = 0 ORDER BY name";
-                        using var reader = await cmd.ExecuteReaderAsync();
-                        while (await reader.ReadAsync())
-                        {
-                            dbs.Add(reader.GetString(0));
-                        }
-                    }
-                    catch { }
-                }
-            });
+            var res = await ConnectionService.TryFetchAccessibleDatabasesAsync(
+                targetConn,
+                includeFallbackInitialCatalog: true,
+                probeTimeoutSeconds: 4);
+            dbs = res.Databases;
         }
         catch { }
         finally
         {
             _availableDatabases = dbs;
+            if ((string.IsNullOrEmpty(_selectedDatabase) || !_availableDatabases.Contains(_selectedDatabase, StringComparer.OrdinalIgnoreCase)) && _availableDatabases.Count > 0)
+            {
+                try
+                {
+                    var initialCat = new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(targetConn).InitialCatalog;
+                    if (!string.IsNullOrEmpty(initialCat) && _availableDatabases.Contains(initialCat, StringComparer.OrdinalIgnoreCase))
+                    {
+                        _selectedDatabase = initialCat;
+                        _databaseSearch = initialCat;
+                    }
+                }
+                catch { }
+            }
             _isLoadingDatabases = false;
             await InvokeAsync(StateHasChanged);
         }

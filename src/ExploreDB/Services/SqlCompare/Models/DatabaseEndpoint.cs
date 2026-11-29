@@ -55,6 +55,11 @@ public class DatabaseEndpoint
     public string CustomConnectionString { get; set; } = string.Empty;
 
     /// <summary>
+    /// TLS encryption mode: "Mandatory", "Optional", or "Strict".
+    /// </summary>
+    public string Encrypt { get; set; } = "Mandatory";
+
+    /// <summary>
     /// Trust server certificate (helpful for local and self-signed certificates).
     /// </summary>
     public bool TrustServerCertificate { get; set; } = true;
@@ -74,11 +79,15 @@ public class DatabaseEndpoint
             return CustomConnectionString;
         }
 
+        var encryptOption = ConnectionService.ParseEncryptOption(Encrypt);
+        int defaultTimeout = string.Equals(AuthType, "EntraMfa", StringComparison.OrdinalIgnoreCase) ? 60 : 30;
         var builder = new SqlConnectionStringBuilder
         {
             DataSource = Server,
-            TrustServerCertificate = TrustServerCertificate,
-            ConnectTimeout = ConnectionTimeout,
+            Encrypt = encryptOption,
+            // Strict TLS (TDS 8.0) rejects TrustServerCertificate=true in SqlClient.
+            TrustServerCertificate = encryptOption == SqlConnectionEncryptOption.Strict ? false : TrustServerCertificate,
+            ConnectTimeout = ConnectionTimeout > 0 ? ConnectionTimeout : defaultTimeout,
             PacketSize = 32767
         };
 

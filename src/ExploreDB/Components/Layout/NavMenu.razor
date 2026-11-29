@@ -444,38 +444,12 @@
 
         try
         {
-            var dbs = await Task.Run(async () =>
-            {
-                var list = new List<string>();
-                var masterBuilder = new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(targetConnStr) { InitialCatalog = "master" };
-                bool fetched = false;
-
-                try
-                {
-                    using var conn = new Microsoft.Data.SqlClient.SqlConnection(masterBuilder.ConnectionString);
-                    await conn.OpenAsync(token);
-                    using var cmd = conn.CreateCommand();
-                    cmd.CommandText = "SELECT name FROM sys.databases WHERE state = 0 ORDER BY name";
-                    using var reader = await cmd.ExecuteReaderAsync(token);
-                    while (await reader.ReadAsync(token)) list.Add(reader.GetString(0));
-                    fetched = true;
-                }
-                catch (OperationCanceledException) { throw; }
-                catch { }
-
-                if (!fetched)
-                {
-                    token.ThrowIfCancellationRequested();
-                    using var conn = new Microsoft.Data.SqlClient.SqlConnection(targetConnStr);
-                    await conn.OpenAsync(token);
-                    using var cmd = conn.CreateCommand();
-                    cmd.CommandText = "SELECT name FROM sys.databases WHERE state = 0 ORDER BY name";
-                    using var reader = await cmd.ExecuteReaderAsync(token);
-                    while (await reader.ReadAsync(token)) list.Add(reader.GetString(0));
-                }
-
-                return list;
-            }, token);
+            var fetchResult = await ConnectionService.TryFetchAccessibleDatabasesAsync(
+                targetConnStr,
+                includeFallbackInitialCatalog: true,
+                probeTimeoutSeconds: null,
+                cancellationToken: token);
+            var dbs = fetchResult.Databases;
 
             if (_disposed || token.IsCancellationRequested || gen != Interlocked.Read(ref _dbLoadGeneration))
             {

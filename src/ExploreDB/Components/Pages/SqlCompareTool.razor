@@ -274,6 +274,62 @@
                                     }
                                 </div>
                             }
+
+                            <div class="mb-3">
+                                <div class="d-flex align-items-center justify-content-between gap-2">
+                                    <button type="button"
+                                            class="btn btn-link btn-sm p-0 text-decoration-none d-inline-flex align-items-center gap-1 text-info"
+                                            style="font-size: 0.78rem;"
+                                            @onclick="() => _isSourceOptionsOpen = !_isSourceOptionsOpen">
+                                        <i class="bi bi-sliders2"></i>
+                                        <span>Options</span>
+                                        <i class="bi @(_isSourceOptionsOpen ? "bi-chevron-up" : "bi-chevron-down")" style="font-size: 0.68rem;"></i>
+                                    </button>
+                                    @if (!_isSourceOptionsOpen && HasNonDefaultEndpointOptions(_source))
+                                    {
+                                        <span class="badge bg-info bg-opacity-10 text-info border border-info border-opacity-25 text-truncate"
+                                              style="max-width: 190px; font-size: 0.68rem;"
+                                              title="@GetEndpointOptionsSummary(_source)">
+                                            @GetEndpointOptionsSummary(_source)
+                                        </span>
+                                    }
+                                </div>
+                                @if (_isSourceOptionsOpen)
+                                {
+                                    <div class="mt-2 p-2 rounded-2 border" style="background-color: var(--app-input-bg); border-color: var(--app-border) !important;">
+                                        <div class="row g-2 mb-2">
+                                            <div class="col-6">
+                                                <label class="form-label small text-muted mb-1" style="font-size: 0.72rem;">Timeout (sec)</label>
+                                                <input type="number" min="1" max="300" class="form-control form-control-sm"
+                                                       style="background-color: var(--app-surface); color: var(--app-input-text); border-color: var(--app-input-border);"
+                                                       @bind="_source.ConnectionTimeout" />
+                                            </div>
+                                            <div class="col-6">
+                                                <label class="form-label small text-muted mb-1" style="font-size: 0.72rem;">Encrypt</label>
+                                                <select class="form-select form-select-sm"
+                                                        style="background-color: var(--app-surface); color: var(--app-input-text); border-color: var(--app-input-border);"
+                                                        value="@ConnectionService.NormalizeEncryptMode(_source.Encrypt)"
+                                                        @onchange="e => OnEndpointEncryptChanged(_source, e)">
+                                                    <option value="Mandatory">Mandatory</option>
+                                                    <option value="Optional">Optional</option>
+                                                    <option value="Strict">Strict</option>
+                                                </select>
+                                            </div>
+                                        </div>
+                                        <div class="form-check mb-0" title="@(string.Equals(_source.Encrypt, "Strict", StringComparison.OrdinalIgnoreCase) ? "Disabled automatically in Strict TLS mode" : "Trust server TLS certificate")">
+                                            <input class="form-check-input"
+                                                   type="checkbox"
+                                                   id="srcTrustCertCheck"
+                                                   checked="@(string.Equals(_source.Encrypt, "Strict", StringComparison.OrdinalIgnoreCase) ? false : _source.TrustServerCertificate)"
+                                                   disabled="@(string.Equals(_source.Encrypt, "Strict", StringComparison.OrdinalIgnoreCase))"
+                                                   @onchange="e => OnEndpointTrustCertChanged(_source, e)" />
+                                            <label class="form-check-label small text-muted" for="srcTrustCertCheck" style="font-size: 0.74rem;">
+                                                Trust Server Certificate
+                                            </label>
+                                        </div>
+                                    </div>
+                                }
+                            </div>
                         }
                         else
                         {
@@ -306,75 +362,72 @@
                         <div class="mb-3 position-relative">
                             <div class="d-flex justify-content-between align-items-center mb-1">
                                 <label class="form-label small fw-bold mb-0" style="color: var(--app-text);">Database</label>
-                                <button class="btn btn-link btn-sm p-0 text-decoration-none" style="font-size: 0.75rem;" @onclick="LoadSourceDatabasesAsync" disabled="@_isSourceDbLoading">
+                                <button type="button" class="btn btn-link btn-sm p-0 text-decoration-none" style="font-size: 0.75rem;" @onclick="LoadSourceDatabasesAsync" disabled="@_isSourceDbLoading">
                                     <i class="bi @(_isSourceDbLoading ? "bi-arrow-clockwise spinner-border spinner-border-sm border-0" : "bi-arrow-clockwise")"></i> Refresh DBs
                                 </button>
                             </div>
-                            @if (_sourceDatabases.Count > 0)
-                            {
-                                <div class="position-relative">
-                                    <input class="form-control form-control-sm pe-4 text-truncate"
-                                           @bind="_sourceDbSearch"
-                                           @bind:event="oninput"
-                                           placeholder="@(!string.IsNullOrWhiteSpace(_source.Database) ? _source.Database : "Search database...")"
-                                           @onfocus="OpenSourceDbDropdown"
-                                           @onclick="OpenSourceDbDropdown"
+                            <div class="position-relative">
+                                <div class="input-group input-group-sm">
+                                    <input type="text"
+                                           class="form-control form-control-sm text-truncate"
+                                           value="@_source.Database"
+                                           @oninput="OnSourceDbInput"
                                            @onkeydown="OnSourceDbSearchKeyDown"
-                                           style="cursor: pointer; background-color: var(--app-input-bg); color: var(--app-input-text); border-color: var(--app-input-border);" />
-
-                                    @if (_isSourceDbDropdownOpen)
+                                           placeholder="e.g. AdventureWorks (type or select)"
+                                           style="background-color: var(--app-input-bg); color: var(--app-input-text); border-color: var(--app-input-border);" />
+                                    @if (_sourceDatabases.Count > 0)
                                     {
-                                        <div class="position-fixed top-0 start-0 w-100 h-100" style="z-index: 1040;" @onclick="CloseSourceDbDropdown"></div>
-                                        <div class="dropdown-menu show w-100 shadow-lg p-0 mt-1 custom-scrollbar-light custom-scrollbar-solid-track"
-                                             style="position: absolute; top: 100%; left: 0; z-index: 1050; max-height: 220px; overflow-y: auto; overscroll-behavior: contain; background-color: var(--app-dropdown-bg); border-color: var(--app-border);">
-                                            @if (_isSourceDbLoading)
-                                            {
-                                                <div class="p-3 text-center text-info">
-                                                    <span class="spinner-border spinner-border-sm me-2"></span>
-                                                    <small>Loading databases...</small>
-                                                </div>
-                                            }
-                                            else
-                                            {
-                                                var filtered = _sourceDatabases.Where(d => string.IsNullOrWhiteSpace(_sourceDbSearch) || d.Contains(_sourceDbSearch, StringComparison.OrdinalIgnoreCase)).ToList();
-                                                if (filtered.Any())
-                                                {
-                                                    <div class="list-group list-group-flush">
-                                                        @foreach (var db in filtered)
-                                                        {
-                                                            var isSelected = string.Equals(_source.Database, db, StringComparison.OrdinalIgnoreCase);
-                                                            <button type="button"
-                                                                    class="list-group-item list-group-item-action border-0 py-2 px-3 small text-truncate d-flex align-items-center justify-content-between @(isSelected ? "bg-primary-subtle text-primary fw-semibold" : "")"
-                                                                    style="border-bottom: 1px solid var(--app-border) !important; font-size: 0.85rem; @(isSelected ? "" : "background-color: transparent; color: var(--app-text);")"
-                                                                    title="@db"
-                                                                    @onclick="() => SelectSourceDatabase(db)">
-                                                                <span class="text-truncate">@db</span>
-                                                                @if (isSelected)
-                                                                {
-                                                                    <i class="bi bi-check2 text-primary flex-shrink-0 ms-2"></i>
-                                                                }
-                                                            </button>
-                                                        }
-                                                    </div>
-                                                }
-                                                else
-                                                {
-                                                    <div class="p-3 text-muted small text-center">No matches found.</div>
-                                                }
-                                            }
-                                        </div>
+                                        <button type="button"
+                                                class="btn btn-outline-secondary"
+                                                style="border-color: var(--app-input-border); color: var(--app-text);"
+                                                title="Choose from loaded databases"
+                                                @onclick="ToggleSourceDbDropdown">
+                                            <i class="bi @(_isSourceDbDropdownOpen ? "bi-chevron-up" : "bi-chevron-down")" style="font-size: 0.75rem;"></i>
+                                        </button>
                                     }
-
-                                    <div class="position-absolute h-100 d-flex align-items-center" style="right: 10px; top: 0; pointer-events: none;">
-                                        <i class="bi @(_isSourceDbDropdownOpen ? "bi-chevron-up" : "bi-chevron-down") text-muted" style="font-size: 0.8rem;"></i>
-                                    </div>
                                 </div>
-                            }
-                            else
+
+                                @if (_isSourceDbDropdownOpen && _sourceDatabases.Count > 0)
+                                {
+                                    <div class="position-fixed top-0 start-0 w-100 h-100" style="z-index: 1040;" @onclick="CloseSourceDbDropdown"></div>
+                                    var filtered = (!_isSourceDbFilterActive || string.IsNullOrWhiteSpace(_source.Database))
+                                        ? _sourceDatabases
+                                        : _sourceDatabases.Where(d => d.Contains(_source.Database, StringComparison.OrdinalIgnoreCase)).ToList();
+                                    <div class="dropdown-menu show w-100 shadow-lg p-0 mt-1 custom-scrollbar-light custom-scrollbar-solid-track"
+                                         style="position: absolute; top: 100%; left: 0; z-index: 1050; max-height: 220px; overflow-y: auto; overscroll-behavior: contain; background-color: var(--app-dropdown-bg); border-color: var(--app-border);">
+                                        @if (filtered.Any())
+                                        {
+                                            <div class="list-group list-group-flush">
+                                                @foreach (var db in filtered)
+                                                {
+                                                    var isSelected = string.Equals(_source.Database, db, StringComparison.OrdinalIgnoreCase);
+                                                    <button type="button"
+                                                            class="list-group-item list-group-item-action border-0 py-2 px-3 small text-truncate d-flex align-items-center justify-content-between @(isSelected ? "bg-primary-subtle text-primary fw-semibold" : "")"
+                                                            style="border-bottom: 1px solid var(--app-border) !important; font-size: 0.85rem; @(isSelected ? "" : "background-color: transparent; color: var(--app-text);")"
+                                                            title="@db"
+                                                            @onclick="() => SelectSourceDatabase(db)">
+                                                        <span class="text-truncate">@db</span>
+                                                        @if (isSelected)
+                                                        {
+                                                            <i class="bi bi-check2 text-primary flex-shrink-0 ms-2"></i>
+                                                        }
+                                                    </button>
+                                                }
+                                            </div>
+                                        }
+                                        else
+                                        {
+                                            <div class="p-3 text-muted small text-center">No matches in list — typed database name will be used directly.</div>
+                                        }
+                                    </div>
+                                }
+                            </div>
+                            @if (!string.IsNullOrEmpty(_sourceDbNote))
                             {
-                                <input type="text" class="form-control form-control-sm"
-                                       style="background-color: var(--app-input-bg); color: var(--app-input-text); border-color: var(--app-input-border);"
-                                       @bind="_source.Database" placeholder="e.g. AdventureWorks" />
+                                <div class="small text-warning mt-1 d-flex align-items-start gap-1" style="font-size: 0.72rem; line-height: 1.35;">
+                                    <i class="bi bi-info-circle flex-shrink-0" style="margin-top: 2px;"></i>
+                                    <span>@_sourceDbNote</span>
+                                </div>
                             }
                         </div>
                     }
@@ -536,6 +589,62 @@
                                     }
                                 </div>
                             }
+
+                            <div class="mb-3">
+                                <div class="d-flex align-items-center justify-content-between gap-2">
+                                    <button type="button"
+                                            class="btn btn-link btn-sm p-0 text-decoration-none d-inline-flex align-items-center gap-1 text-info"
+                                            style="font-size: 0.78rem;"
+                                            @onclick="() => _isTargetOptionsOpen = !_isTargetOptionsOpen">
+                                        <i class="bi bi-sliders2"></i>
+                                        <span>Options</span>
+                                        <i class="bi @(_isTargetOptionsOpen ? "bi-chevron-up" : "bi-chevron-down")" style="font-size: 0.68rem;"></i>
+                                    </button>
+                                    @if (!_isTargetOptionsOpen && HasNonDefaultEndpointOptions(_target))
+                                    {
+                                        <span class="badge bg-info bg-opacity-10 text-info border border-info border-opacity-25 text-truncate"
+                                              style="max-width: 190px; font-size: 0.68rem;"
+                                              title="@GetEndpointOptionsSummary(_target)">
+                                            @GetEndpointOptionsSummary(_target)
+                                        </span>
+                                    }
+                                </div>
+                                @if (_isTargetOptionsOpen)
+                                {
+                                    <div class="mt-2 p-2 rounded-2 border" style="background-color: var(--app-input-bg); border-color: var(--app-border) !important;">
+                                        <div class="row g-2 mb-2">
+                                            <div class="col-6">
+                                                <label class="form-label small text-muted mb-1" style="font-size: 0.72rem;">Timeout (sec)</label>
+                                                <input type="number" min="1" max="300" class="form-control form-control-sm"
+                                                       style="background-color: var(--app-surface); color: var(--app-input-text); border-color: var(--app-input-border);"
+                                                       @bind="_target.ConnectionTimeout" />
+                                            </div>
+                                            <div class="col-6">
+                                                <label class="form-label small text-muted mb-1" style="font-size: 0.72rem;">Encrypt</label>
+                                                <select class="form-select form-select-sm"
+                                                        style="background-color: var(--app-surface); color: var(--app-input-text); border-color: var(--app-input-border);"
+                                                        value="@ConnectionService.NormalizeEncryptMode(_target.Encrypt)"
+                                                        @onchange="e => OnEndpointEncryptChanged(_target, e)">
+                                                    <option value="Mandatory">Mandatory</option>
+                                                    <option value="Optional">Optional</option>
+                                                    <option value="Strict">Strict</option>
+                                                </select>
+                                            </div>
+                                        </div>
+                                        <div class="form-check mb-0" title="@(string.Equals(_target.Encrypt, "Strict", StringComparison.OrdinalIgnoreCase) ? "Disabled automatically in Strict TLS mode" : "Trust server TLS certificate")">
+                                            <input class="form-check-input"
+                                                   type="checkbox"
+                                                   id="tgtTrustCertCheck"
+                                                   checked="@(string.Equals(_target.Encrypt, "Strict", StringComparison.OrdinalIgnoreCase) ? false : _target.TrustServerCertificate)"
+                                                   disabled="@(string.Equals(_target.Encrypt, "Strict", StringComparison.OrdinalIgnoreCase))"
+                                                   @onchange="e => OnEndpointTrustCertChanged(_target, e)" />
+                                            <label class="form-check-label small text-muted" for="tgtTrustCertCheck" style="font-size: 0.74rem;">
+                                                Trust Server Certificate
+                                            </label>
+                                        </div>
+                                    </div>
+                                }
+                            </div>
                         }
                         else
                         {
@@ -568,75 +677,72 @@
                         <div class="mb-3 position-relative">
                             <div class="d-flex justify-content-between align-items-center mb-1">
                                 <label class="form-label small fw-bold mb-0" style="color: var(--app-text);">Database</label>
-                                <button class="btn btn-link btn-sm p-0 text-decoration-none" style="font-size: 0.75rem;" @onclick="LoadTargetDatabasesAsync" disabled="@_isTargetDbLoading">
+                                <button type="button" class="btn btn-link btn-sm p-0 text-decoration-none" style="font-size: 0.75rem;" @onclick="LoadTargetDatabasesAsync" disabled="@_isTargetDbLoading">
                                     <i class="bi @(_isTargetDbLoading ? "bi-arrow-clockwise spinner-border spinner-border-sm border-0" : "bi-arrow-clockwise")"></i> Refresh DBs
                                 </button>
                             </div>
-                            @if (_targetDatabases.Count > 0)
-                            {
-                                <div class="position-relative">
-                                    <input class="form-control form-control-sm pe-4 text-truncate"
-                                           @bind="_targetDbSearch"
-                                           @bind:event="oninput"
-                                           placeholder="@(!string.IsNullOrWhiteSpace(_target.Database) ? _target.Database : "Search database...")"
-                                           @onfocus="OpenTargetDbDropdown"
-                                           @onclick="OpenTargetDbDropdown"
+                            <div class="position-relative">
+                                <div class="input-group input-group-sm">
+                                    <input type="text"
+                                           class="form-control form-control-sm text-truncate"
+                                           value="@_target.Database"
+                                           @oninput="OnTargetDbInput"
                                            @onkeydown="OnTargetDbSearchKeyDown"
-                                           style="cursor: pointer; background-color: var(--app-input-bg); color: var(--app-input-text); border-color: var(--app-input-border);" />
-
-                                    @if (_isTargetDbDropdownOpen)
+                                           placeholder="e.g. AdventureWorks_Prod (type or select)"
+                                           style="background-color: var(--app-input-bg); color: var(--app-input-text); border-color: var(--app-input-border);" />
+                                    @if (_targetDatabases.Count > 0)
                                     {
-                                        <div class="position-fixed top-0 start-0 w-100 h-100" style="z-index: 1040;" @onclick="CloseTargetDbDropdown"></div>
-                                        <div class="dropdown-menu show w-100 shadow-lg p-0 mt-1 custom-scrollbar-light custom-scrollbar-solid-track"
-                                             style="position: absolute; top: 100%; left: 0; z-index: 1050; max-height: 220px; overflow-y: auto; overscroll-behavior: contain; background-color: var(--app-dropdown-bg); border-color: var(--app-border);">
-                                            @if (_isTargetDbLoading)
-                                            {
-                                                <div class="p-3 text-center text-info">
-                                                    <span class="spinner-border spinner-border-sm me-2"></span>
-                                                    <small>Loading databases...</small>
-                                                </div>
-                                            }
-                                            else
-                                            {
-                                                var filtered = _targetDatabases.Where(d => string.IsNullOrWhiteSpace(_targetDbSearch) || d.Contains(_targetDbSearch, StringComparison.OrdinalIgnoreCase)).ToList();
-                                                if (filtered.Any())
-                                                {
-                                                    <div class="list-group list-group-flush">
-                                                        @foreach (var db in filtered)
-                                                        {
-                                                            var isSelected = string.Equals(_target.Database, db, StringComparison.OrdinalIgnoreCase);
-                                                            <button type="button"
-                                                                    class="list-group-item list-group-item-action border-0 py-2 px-3 small text-truncate d-flex align-items-center justify-content-between @(isSelected ? "bg-primary-subtle text-primary fw-semibold" : "")"
-                                                                    style="border-bottom: 1px solid var(--app-border) !important; font-size: 0.85rem; @(isSelected ? "" : "background-color: transparent; color: var(--app-text);")"
-                                                                    title="@db"
-                                                                    @onclick="() => SelectTargetDatabase(db)">
-                                                                <span class="text-truncate">@db</span>
-                                                                @if (isSelected)
-                                                                {
-                                                                    <i class="bi bi-check2 text-primary flex-shrink-0 ms-2"></i>
-                                                                }
-                                                            </button>
-                                                        }
-                                                    </div>
-                                                }
-                                                else
-                                                {
-                                                    <div class="p-3 text-muted small text-center">No matches found.</div>
-                                                }
-                                            }
-                                        </div>
+                                        <button type="button"
+                                                class="btn btn-outline-secondary"
+                                                style="border-color: var(--app-input-border); color: var(--app-text);"
+                                                title="Choose from loaded databases"
+                                                @onclick="ToggleTargetDbDropdown">
+                                            <i class="bi @(_isTargetDbDropdownOpen ? "bi-chevron-up" : "bi-chevron-down")" style="font-size: 0.75rem;"></i>
+                                        </button>
                                     }
-
-                                    <div class="position-absolute h-100 d-flex align-items-center" style="right: 10px; top: 0; pointer-events: none;">
-                                        <i class="bi @(_isTargetDbDropdownOpen ? "bi-chevron-up" : "bi-chevron-down") text-muted" style="font-size: 0.8rem;"></i>
-                                    </div>
                                 </div>
-                            }
-                            else
+
+                                @if (_isTargetDbDropdownOpen && _targetDatabases.Count > 0)
+                                {
+                                    <div class="position-fixed top-0 start-0 w-100 h-100" style="z-index: 1040;" @onclick="CloseTargetDbDropdown"></div>
+                                    var filtered = (!_isTargetDbFilterActive || string.IsNullOrWhiteSpace(_target.Database))
+                                        ? _targetDatabases
+                                        : _targetDatabases.Where(d => d.Contains(_target.Database, StringComparison.OrdinalIgnoreCase)).ToList();
+                                    <div class="dropdown-menu show w-100 shadow-lg p-0 mt-1 custom-scrollbar-light custom-scrollbar-solid-track"
+                                         style="position: absolute; top: 100%; left: 0; z-index: 1050; max-height: 220px; overflow-y: auto; overscroll-behavior: contain; background-color: var(--app-dropdown-bg); border-color: var(--app-border);">
+                                        @if (filtered.Any())
+                                        {
+                                            <div class="list-group list-group-flush">
+                                                @foreach (var db in filtered)
+                                                {
+                                                    var isSelected = string.Equals(_target.Database, db, StringComparison.OrdinalIgnoreCase);
+                                                    <button type="button"
+                                                            class="list-group-item list-group-item-action border-0 py-2 px-3 small text-truncate d-flex align-items-center justify-content-between @(isSelected ? "bg-primary-subtle text-primary fw-semibold" : "")"
+                                                            style="border-bottom: 1px solid var(--app-border) !important; font-size: 0.85rem; @(isSelected ? "" : "background-color: transparent; color: var(--app-text);")"
+                                                            title="@db"
+                                                            @onclick="() => SelectTargetDatabase(db)">
+                                                        <span class="text-truncate">@db</span>
+                                                        @if (isSelected)
+                                                        {
+                                                            <i class="bi bi-check2 text-primary flex-shrink-0 ms-2"></i>
+                                                        }
+                                                    </button>
+                                                }
+                                            </div>
+                                        }
+                                        else
+                                        {
+                                            <div class="p-3 text-muted small text-center">No matches in list — typed database name will be used directly.</div>
+                                        }
+                                    </div>
+                                }
+                            </div>
+                            @if (!string.IsNullOrEmpty(_targetDbNote))
                             {
-                                <input type="text" class="form-control form-control-sm"
-                                       style="background-color: var(--app-input-bg); color: var(--app-input-text); border-color: var(--app-input-border);"
-                                       @bind="_target.Database" placeholder="e.g. AdventureWorks_Prod" />
+                                <div class="small text-warning mt-1 d-flex align-items-start gap-1" style="font-size: 0.72rem; line-height: 1.35;">
+                                    <i class="bi bi-info-circle flex-shrink-0" style="margin-top: 2px;"></i>
+                                    <span>@_targetDbNote</span>
+                                </div>
                             }
                         </div>
                     }
@@ -1414,12 +1520,16 @@
 
     private List<string> _sourceDatabases = new();
     private List<string> _targetDatabases = new();
-    private string _sourceDbSearch = "";
-    private string _targetDbSearch = "";
     private bool _isSourceDbDropdownOpen = false;
     private bool _isTargetDbDropdownOpen = false;
+    private bool _isSourceDbFilterActive = false;
+    private bool _isTargetDbFilterActive = false;
     private bool _isSourceDbLoading = false;
     private bool _isTargetDbLoading = false;
+    private bool _isSourceOptionsOpen = false;
+    private bool _isTargetOptionsOpen = false;
+    private string _sourceDbNote = "";
+    private string _targetDbNote = "";
     private List<string> _availableCategories = new() { "All" };
 
     private bool IsAllSelected => FilteredDifferences.Any() && FilteredDifferences.All(d => d.IsSelected);
@@ -1649,17 +1759,73 @@
         return "Select Connection...";
     }
 
+    private static bool HasNonDefaultEndpointOptions(DatabaseEndpoint endpoint)
+    {
+        var enc = ConnectionService.NormalizeEncryptMode(endpoint.Encrypt);
+        return endpoint.ConnectionTimeout != 30 ||
+               !string.Equals(enc, "Mandatory", StringComparison.OrdinalIgnoreCase) ||
+               (enc != "Strict" && !endpoint.TrustServerCertificate);
+    }
+
+    private static string GetEndpointOptionsSummary(DatabaseEndpoint endpoint)
+    {
+        var parts = new List<string>();
+        var enc = ConnectionService.NormalizeEncryptMode(endpoint.Encrypt);
+        if (!string.Equals(enc, "Mandatory", StringComparison.OrdinalIgnoreCase))
+        {
+            parts.Add(enc);
+        }
+        if (enc != "Strict" && !endpoint.TrustServerCertificate)
+        {
+            parts.Add("Verify Cert");
+        }
+        if (endpoint.ConnectionTimeout != 30 && endpoint.ConnectionTimeout > 0)
+        {
+            parts.Add($"{endpoint.ConnectionTimeout}s");
+        }
+        return string.Join(" · ", parts);
+    }
+
+    private static void OnEndpointEncryptChanged(DatabaseEndpoint endpoint, ChangeEventArgs e)
+    {
+        endpoint.Encrypt = ConnectionService.NormalizeEncryptMode(e.Value?.ToString());
+        if (string.Equals(endpoint.Encrypt, "Strict", StringComparison.OrdinalIgnoreCase))
+        {
+            endpoint.TrustServerCertificate = false;
+        }
+    }
+
+    private static void OnEndpointTrustCertChanged(DatabaseEndpoint endpoint, ChangeEventArgs e)
+    {
+        if (string.Equals(endpoint.Encrypt, "Strict", StringComparison.OrdinalIgnoreCase))
+        {
+            endpoint.TrustServerCertificate = false;
+            return;
+        }
+        endpoint.TrustServerCertificate = e.Value is bool b ? b : string.Equals(e.Value?.ToString(), "true", StringComparison.OrdinalIgnoreCase);
+    }
+
     private async Task SelectSourceProfile(string profileId)
     {
         _sourceProfileId = profileId;
         _isSourceProfileDropdownOpen = false;
         _sourceSearchTerm = "";
+        _sourceDbNote = "";
+        _isSourceDbDropdownOpen = false;
+        _isSourceDbFilterActive = false;
+
+        if (profileId == "custom")
+        {
+            _sourceDatabases.Clear();
+            _source.Database = "";
+            return;
+        }
 
         if (profileId == "active")
         {
             InitializeEndpointFromActiveConnection(_source);
         }
-        else if (profileId != "custom")
+        else
         {
             var saved = ConnectionService.SavedConnections.FirstOrDefault(c => c.Id == profileId);
             if (saved != null)
@@ -1675,12 +1841,22 @@
         _targetProfileId = profileId;
         _isTargetProfileDropdownOpen = false;
         _targetSearchTerm = "";
+        _targetDbNote = "";
+        _isTargetDbDropdownOpen = false;
+        _isTargetDbFilterActive = false;
+
+        if (profileId == "custom")
+        {
+            _targetDatabases.Clear();
+            _target.Database = "";
+            return;
+        }
 
         if (profileId == "active")
         {
             InitializeEndpointFromActiveConnection(_target);
         }
-        else if (profileId != "custom")
+        else
         {
             var saved = ConnectionService.SavedConnections.FirstOrDefault(c => c.Id == profileId);
             if (saved != null)
@@ -1697,10 +1873,10 @@
         endpoint.AuthType = saved.AuthType;
         endpoint.Username = saved.Username;
         endpoint.Password = saved.Password;
-        if (!string.IsNullOrEmpty(saved.Database))
-        {
-            endpoint.Database = saved.Database;
-        }
+        endpoint.Database = saved.Database ?? string.Empty;
+        endpoint.Encrypt = ConnectionService.NormalizeEncryptMode(saved.Encrypt);
+        endpoint.TrustServerCertificate = endpoint.Encrypt == "Strict" ? false : saved.TrustServerCertificate;
+        endpoint.ConnectionTimeout = (saved.ConnectTimeout.HasValue && saved.ConnectTimeout.Value > 0) ? saved.ConnectTimeout.Value : 30;
     }
 
     private void InitializeEndpointFromActiveConnection(DatabaseEndpoint endpoint)
@@ -1714,6 +1890,9 @@
                 endpoint.AuthType = builder.IntegratedSecurity ? "Windows" : (builder.Authentication == Microsoft.Data.SqlClient.SqlAuthenticationMethod.ActiveDirectoryInteractive ? "EntraMfa" : "SqlServer");
                 endpoint.Username = builder.UserID ?? "";
                 endpoint.Password = builder.Password ?? "";
+                endpoint.Encrypt = ConnectionService.GetEncryptMode(builder);
+                endpoint.TrustServerCertificate = builder.TrustServerCertificate;
+                endpoint.ConnectionTimeout = builder.ConnectTimeout > 0 ? builder.ConnectTimeout : 30;
                 if (endpoint == _source && !string.IsNullOrEmpty(SchemaService.ActiveDatabase))
                 {
                     endpoint.Database = SchemaService.ActiveDatabase;
@@ -1754,13 +1933,19 @@
         try
         {
             _isSourceDbLoading = true;
+            _sourceDbNote = "";
             StateHasChanged();
-            _sourceDatabases = await FetchDatabasesForEndpointAsync(_source);
+
+            var (dbs, enumerated) = await FetchDatabasesForEndpointAsync(_source);
+            _sourceDatabases = dbs;
             if (string.IsNullOrEmpty(_source.Database) && _sourceDatabases.Count > 0)
             {
                 _source.Database = _sourceDatabases.Contains(SchemaService.ActiveDatabase) ? SchemaService.ActiveDatabase : _sourceDatabases[0];
             }
-            _sourceDbSearch = _source.Database;
+            if (!enumerated)
+            {
+                _sourceDbNote = "Could not list databases automatically — enter the database name directly above.";
+            }
         }
         catch { }
         finally
@@ -1770,40 +1955,51 @@
         }
     }
 
-    private void OpenSourceDbDropdown()
+    private void OnSourceDbInput(ChangeEventArgs e)
     {
-        if (!_isSourceDbDropdownOpen)
+        _source.Database = e.Value?.ToString() ?? string.Empty;
+        _sourceDbNote = "";
+        if (_sourceDatabases.Count > 0)
         {
+            _isSourceDbFilterActive = true;
             _isSourceDbDropdownOpen = true;
-            _sourceDbSearch = "";
         }
+    }
+
+    private void ToggleSourceDbDropdown()
+    {
+        _isSourceDbDropdownOpen = !_isSourceDbDropdownOpen;
+        _isSourceDbFilterActive = false;
     }
 
     private void CloseSourceDbDropdown()
     {
         _isSourceDbDropdownOpen = false;
-        _sourceDbSearch = _source.Database;
+        _isSourceDbFilterActive = false;
     }
 
     private void SelectSourceDatabase(string db)
     {
         _source.Database = db;
-        _sourceDbSearch = db;
         _isSourceDbDropdownOpen = false;
+        _isSourceDbFilterActive = false;
+        _sourceDbNote = "";
     }
 
     private void OnSourceDbSearchKeyDown(KeyboardEventArgs e)
     {
-        if (e.Key == "Enter")
+        if (e.Key == "Enter" && _isSourceDbDropdownOpen && _sourceDatabases.Count > 0)
         {
-            var filtered = _sourceDatabases.Where(d => string.IsNullOrWhiteSpace(_sourceDbSearch) || d.Contains(_sourceDbSearch, StringComparison.OrdinalIgnoreCase)).ToList();
+            var filtered = (!_isSourceDbFilterActive || string.IsNullOrWhiteSpace(_source.Database))
+                ? _sourceDatabases
+                : _sourceDatabases.Where(d => d.Contains(_source.Database, StringComparison.OrdinalIgnoreCase)).ToList();
             if (filtered.Any())
             {
                 SelectSourceDatabase(filtered.First());
             }
-            else if (!string.IsNullOrWhiteSpace(_sourceDbSearch))
+            else
             {
-                SelectSourceDatabase(_sourceDbSearch);
+                CloseSourceDbDropdown();
             }
         }
         else if (e.Key == "Escape")
@@ -1819,13 +2015,19 @@
         try
         {
             _isTargetDbLoading = true;
+            _targetDbNote = "";
             StateHasChanged();
-            _targetDatabases = await FetchDatabasesForEndpointAsync(_target);
+
+            var (dbs, enumerated) = await FetchDatabasesForEndpointAsync(_target);
+            _targetDatabases = dbs;
             if (string.IsNullOrEmpty(_target.Database) && _targetDatabases.Count > 0)
             {
                 _target.Database = _targetDatabases[0];
             }
-            _targetDbSearch = _target.Database;
+            if (!enumerated)
+            {
+                _targetDbNote = "Could not list databases automatically — enter the database name directly above.";
+            }
         }
         catch { }
         finally
@@ -1835,40 +2037,51 @@
         }
     }
 
-    private void OpenTargetDbDropdown()
+    private void OnTargetDbInput(ChangeEventArgs e)
     {
-        if (!_isTargetDbDropdownOpen)
+        _target.Database = e.Value?.ToString() ?? string.Empty;
+        _targetDbNote = "";
+        if (_targetDatabases.Count > 0)
         {
+            _isTargetDbFilterActive = true;
             _isTargetDbDropdownOpen = true;
-            _targetDbSearch = "";
         }
+    }
+
+    private void ToggleTargetDbDropdown()
+    {
+        _isTargetDbDropdownOpen = !_isTargetDbDropdownOpen;
+        _isTargetDbFilterActive = false;
     }
 
     private void CloseTargetDbDropdown()
     {
         _isTargetDbDropdownOpen = false;
-        _targetDbSearch = _target.Database;
+        _isTargetDbFilterActive = false;
     }
 
     private void SelectTargetDatabase(string db)
     {
         _target.Database = db;
-        _targetDbSearch = db;
         _isTargetDbDropdownOpen = false;
+        _isTargetDbFilterActive = false;
+        _targetDbNote = "";
     }
 
     private void OnTargetDbSearchKeyDown(KeyboardEventArgs e)
     {
-        if (e.Key == "Enter")
+        if (e.Key == "Enter" && _isTargetDbDropdownOpen && _targetDatabases.Count > 0)
         {
-            var filtered = _targetDatabases.Where(d => string.IsNullOrWhiteSpace(_targetDbSearch) || d.Contains(_targetDbSearch, StringComparison.OrdinalIgnoreCase)).ToList();
+            var filtered = (!_isTargetDbFilterActive || string.IsNullOrWhiteSpace(_target.Database))
+                ? _targetDatabases
+                : _targetDatabases.Where(d => d.Contains(_target.Database, StringComparison.OrdinalIgnoreCase)).ToList();
             if (filtered.Any())
             {
                 SelectTargetDatabase(filtered.First());
             }
-            else if (!string.IsNullOrWhiteSpace(_targetDbSearch))
+            else
             {
-                SelectTargetDatabase(_targetDbSearch);
+                CloseTargetDbDropdown();
             }
         }
         else if (e.Key == "Escape")
@@ -1877,25 +2090,20 @@
         }
     }
 
-    private async Task<List<string>> FetchDatabasesForEndpointAsync(DatabaseEndpoint endpoint)
+    private async Task<(List<string> Databases, bool EnumeratedFromServer)> FetchDatabasesForEndpointAsync(DatabaseEndpoint endpoint)
     {
-        var dbs = new List<string>();
         try
         {
-            var masterConnString = endpoint.BuildConnectionString();
-            var builder = new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(masterConnString) { InitialCatalog = "master" };
-            using var conn = new Microsoft.Data.SqlClient.SqlConnection(builder.ConnectionString);
-            await conn.OpenAsync();
-            using var cmd = conn.CreateCommand();
-            cmd.CommandText = "SELECT name FROM sys.databases WHERE state = 0 ORDER BY name";
-            using var reader = await cmd.ExecuteReaderAsync();
-            while (await reader.ReadAsync())
-            {
-                dbs.Add(reader.GetString(0));
-            }
+            var result = await ConnectionService.TryFetchAccessibleDatabasesAsync(
+                endpoint.BuildConnectionString(),
+                includeFallbackInitialCatalog: true,
+                probeTimeoutSeconds: 5);
+            return (result.Databases, result.EnumeratedFromServer);
         }
-        catch { }
-        return dbs;
+        catch
+        {
+            return (new List<string>(), false);
+        }
     }
 
     private async Task BrowseSourceDacpac()

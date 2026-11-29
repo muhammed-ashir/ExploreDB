@@ -310,7 +310,8 @@
                                             bool isActive = ActiveConnId == c.Id;
                                             bool isConnected = ConnectionService.ActiveSessionConnections.Any(ac => 
                                                 string.Equals(ac.Server, c.Server, StringComparison.OrdinalIgnoreCase) && 
-                                                string.Equals(ac.Username ?? "", c.Username ?? "", StringComparison.OrdinalIgnoreCase));
+                                                string.Equals(ac.Username ?? "", c.Username ?? "", StringComparison.OrdinalIgnoreCase) &&
+                                                (string.IsNullOrEmpty(c.Database) || string.Equals(ac.Database ?? "", c.Database, StringComparison.OrdinalIgnoreCase)));
                                             bool isCurrentlyFocused = isConnected && !string.IsNullOrEmpty(ConnectionService.ConnectionString) && 
                                                 string.Equals(GetServerFromConnString(c.ConnectionString), GetServerFromConnString(ConnectionService.ConnectionString), StringComparison.OrdinalIgnoreCase);
 
@@ -337,6 +338,10 @@
                                                                         ? $"Entra MFA ({(string.IsNullOrEmpty(c.Username) ? "User" : c.Username)})"
                                                                         : "Windows Auth";
                                                                 string coreDetails = string.IsNullOrEmpty(c.Server) ? c.ConnectionString : $"{c.Server} • {authDisplay}";
+                                                                if (!string.IsNullOrWhiteSpace(c.Database) && !string.IsNullOrEmpty(c.Server))
+                                                                {
+                                                                    coreDetails = $"{coreDetails} • DB: {c.Database}";
+                                                                }
                                                             }
                                                             @coreDetails
                                                         </div>
@@ -374,7 +379,7 @@
 
         @if (IsDetailsVisible)
         {
-            <div class="modal fade show d-block" style="background: rgba(0,0,0,0.6); z-index: 1060;">
+            <div class="modal fade show d-block" style="background: rgba(0,0,0,0.6); z-index: 1060; overflow-y: auto;">
                 <div class="modal-dialog modal-dialog-centered">
                     <div class="modal-content glass-card border-secondary shadow-lg" style="background-color: var(--app-surface-secondary); color: var(--app-text);">
                         <div class="modal-header border-bottom border-secondary">
@@ -446,6 +451,150 @@
                                         }
                                     </div>
                                 }
+
+                                <div class="mb-2">
+                                    <div class="d-flex align-items-center justify-content-between gap-2">
+                                        <button type="button"
+                                                class="btn btn-link btn-sm p-0 text-decoration-none d-inline-flex align-items-center gap-1 text-info"
+                                                @onclick="() => _showConnectionOptions = !_showConnectionOptions">
+                                            <i class="bi bi-sliders2" style="font-size: 0.85rem;"></i>
+                                            <span class="fw-medium">Options</span>
+                                            <i class="bi @(_showConnectionOptions ? "bi-chevron-up" : "bi-chevron-down")" style="font-size: 0.72rem;"></i>
+                                        </button>
+                                        @if (!_showConnectionOptions && HasNonDefaultConnectionOptions())
+                                        {
+                                            <span class="badge bg-info bg-opacity-10 text-info border border-info border-opacity-25 text-truncate"
+                                                  style="max-width: 240px; font-size: 0.7rem;"
+                                                  title="@GetConnectionOptionsSummary()">
+                                                @GetConnectionOptionsSummary()
+                                            </span>
+                                        }
+                                    </div>
+
+                                    @if (_showConnectionOptions)
+                                    {
+                                        <div class="mt-2 p-3 rounded border" style="background-color: var(--app-surface); border-color: var(--app-border) !important;">
+                                            <div class="mb-2 position-relative">
+                                                <div class="d-flex justify-content-between align-items-center mb-1">
+                                                    <label class="form-label small text-muted mb-0">Connect to Database (Optional)</label>
+                                                    <button type="button"
+                                                            class="btn btn-link btn-sm p-0 text-decoration-none d-inline-flex align-items-center gap-1"
+                                                            style="font-size: 0.75rem;"
+                                                            disabled="@(_isLoadingModalDbs || string.IsNullOrWhiteSpace(Server))"
+                                                            title="Refresh accessible databases from server"
+                                                            @onclick="LoadModalDatabasesAsync">
+                                                        <i class="bi @(_isLoadingModalDbs ? "bi-arrow-clockwise spinner-border spinner-border-sm border-0" : "bi-arrow-clockwise")"></i>
+                                                        <span>Refresh DBs</span>
+                                                    </button>
+                                                </div>
+                                                <div class="input-group input-group-sm">
+                                                    <input type="text"
+                                                           class="form-control form-control-sm"
+                                                           style="background-color: var(--app-input-bg); color: var(--app-input-text); border-color: var(--app-input-border);"
+                                                           value="@_connDatabase"
+                                                           @oninput="OnModalDatabaseInput"
+                                                           @onkeydown="OnModalDatabaseKeyDown"
+                                                           placeholder="<default> (leave blank or type database)" />
+                                                    <button type="button"
+                                                            class="btn btn-outline-secondary d-inline-flex align-items-center justify-content-center"
+                                                            style="border-color: var(--app-input-border); color: var(--app-text);"
+                                                            disabled="@(_isLoadingModalDbs || string.IsNullOrWhiteSpace(Server))"
+                                                            title="Select database"
+                                                            @onclick="ToggleModalDbDropdownAsync">
+                                                        <i class="bi @(_isModalDbDropdownOpen ? "bi-chevron-up" : "bi-chevron-down")" style="font-size: 0.75rem;"></i>
+                                                    </button>
+                                                </div>
+
+                                                @if (_isModalDbDropdownOpen && _modalDatabases.Count > 0)
+                                                {
+                                                    <div class="position-fixed top-0 start-0 w-100 h-100" style="z-index: 1065;" @onclick="() => _isModalDbDropdownOpen = false"></div>
+                                                    var filteredModalDbs = (!_modalDbFilterOnInput || string.IsNullOrWhiteSpace(_connDatabase))
+                                                        ? _modalDatabases
+                                                        : _modalDatabases.Where(d => d.Contains(_connDatabase, StringComparison.OrdinalIgnoreCase)).ToList();
+                                                    <div class="dropdown-menu show w-100 border-secondary shadow-lg p-1 mt-1 custom-scrollbar-light custom-scrollbar-solid-track"
+                                                         style="position: absolute; top: 100%; left: 0; z-index: 1070; max-height: 170px; overflow-y: auto; overscroll-behavior: contain; background-color: var(--app-dropdown-bg); border-color: var(--app-border);">
+                                                        @if (filteredModalDbs.Count > 0)
+                                                        {
+                                                            @foreach (var db in filteredModalDbs)
+                                                            {
+                                                                bool isSelectedDb = string.Equals(_connDatabase?.Trim(), db, StringComparison.OrdinalIgnoreCase);
+                                                                <button type="button"
+                                                                        class="dropdown-item py-1 px-2 small text-truncate d-flex align-items-center justify-content-between @(isSelectedDb ? "bg-primary text-white" : "")"
+                                                                        style="@(isSelectedDb ? "" : "color: var(--app-text);")"
+                                                                        @onclick="() => SelectModalDatabase(db)">
+                                                                    <span class="text-truncate">@db</span>
+                                                                    @if (isSelectedDb)
+                                                                    {
+                                                                        <i class="bi bi-check2 flex-shrink-0 ms-2"></i>
+                                                                    }
+                                                                </button>
+                                                            }
+                                                        }
+                                                        else
+                                                        {
+                                                            <div class="px-2 py-2 small text-muted text-center">No matching database — press Connect to use typed name.</div>
+                                                        }
+                                                    </div>
+                                                }
+
+                                                @if (!string.IsNullOrEmpty(_modalDbLoadNote))
+                                                {
+                                                    <div class="small text-warning mt-1 d-flex align-items-start gap-1" style="font-size: 0.74rem; line-height: 1.35;">
+                                                        <i class="bi bi-info-circle flex-shrink-0" style="margin-top: 2px;"></i>
+                                                        <span>@_modalDbLoadNote</span>
+                                                    </div>
+                                                }
+                                            </div>
+
+                                            <div class="row g-2 mb-2">
+                                                <div class="col-6">
+                                                    <label class="form-label small text-muted mb-1">Timeout (sec)</label>
+                                                    <input type="number"
+                                                           min="1"
+                                                           max="300"
+                                                           class="form-control form-control-sm border-secondary"
+                                                           style="background-color: var(--app-input-bg); color: var(--app-input-text); border-color: var(--app-input-border);"
+                                                           @bind="_connTimeoutSeconds"
+                                                           placeholder="@(AuthType == "EntraMfa" ? "Default (60)" : "Default (15)")" />
+                                                </div>
+                                                <div class="col-6">
+                                                    <label class="form-label small text-muted mb-1">Encrypt Connection</label>
+                                                    <select class="form-select form-select-sm border-secondary"
+                                                            style="background-color: var(--app-input-bg); color: var(--app-input-text); border-color: var(--app-input-border);"
+                                                            value="@_connEncrypt"
+                                                            @onchange="OnModalEncryptChanged">
+                                                        <option value="Mandatory">Mandatory (Default)</option>
+                                                        <option value="Optional">Optional</option>
+                                                        <option value="Strict">Strict (TDS 8.0)</option>
+                                                    </select>
+                                                </div>
+                                            </div>
+
+                                            <div class="d-flex align-items-center justify-content-between pt-1">
+                                                <div class="form-check mb-0" title="@(_connEncrypt == "Strict" ? "Disabled automatically in Strict TLS mode" : "Trust server TLS certificate without CA validation")">
+                                                    <input class="form-check-input"
+                                                           type="checkbox"
+                                                           id="connTrustCertCheck"
+                                                           checked="@(_connEncrypt == "Strict" ? false : _connTrustServerCert)"
+                                                           disabled="@(_connEncrypt == "Strict")"
+                                                           @onchange="OnModalTrustCertChanged" />
+                                                    <label class="form-check-label small text-muted" for="connTrustCertCheck">
+                                                        Trust Server Certificate
+                                                    </label>
+                                                </div>
+                                                @if (HasNonDefaultConnectionOptions())
+                                                {
+                                                    <button type="button"
+                                                            class="btn btn-link btn-sm p-0 text-decoration-none text-muted"
+                                                            style="font-size: 0.74rem;"
+                                                            @onclick="ResetModalConnectionOptions">
+                                                        Reset
+                                                    </button>
+                                                }
+                                            </div>
+                                        </div>
+                                    }
+                                </div>
 
 
 
@@ -617,6 +766,17 @@
     private string Password = "";
     private bool _showPassword = false;
     private bool IsAuthDropdownOpen = false;
+    private string _connDatabase = "";
+    private string _connEncrypt = "Mandatory";
+    private bool _connTrustServerCert = true;
+    private int? _connTimeoutSeconds = null;
+    private bool _showConnectionOptions = false;
+    private List<string> _modalDatabases = new();
+    private bool _isLoadingModalDbs = false;
+    private bool _isModalDbDropdownOpen = false;
+    private bool _modalDbFilterOnInput = false;
+    private string _modalDbLoadNote = "";
+    private CancellationTokenSource? _modalDbLoadCts;
 
     private bool IsSwitchingDatabaseGlobal = false;
     private string SwitchingDatabaseName = "";
@@ -900,6 +1060,10 @@
                 Username = "";
                 Password = "";
             }
+            CancelModalDbLoad();
+            _modalDatabases.Clear();
+            _isModalDbDropdownOpen = false;
+            _modalDbLoadNote = "";
             StateHasChanged();
         }
         IsAuthDropdownOpen = false;
@@ -923,14 +1087,225 @@
         InvokeAsync(StateHasChanged);
     }
 
+    private bool HasNonDefaultConnectionOptions()
+    {
+        return !string.IsNullOrWhiteSpace(_connDatabase) ||
+               !string.Equals(ConnectionService.NormalizeEncryptMode(_connEncrypt), "Mandatory", StringComparison.OrdinalIgnoreCase) ||
+               (_connEncrypt != "Strict" && !_connTrustServerCert) ||
+               (_connTimeoutSeconds.HasValue && _connTimeoutSeconds.Value > 0);
+    }
+
+    private string GetConnectionOptionsSummary()
+    {
+        var parts = new List<string>();
+        if (!string.IsNullOrWhiteSpace(_connDatabase))
+        {
+            parts.Add($"DB: {_connDatabase.Trim()}");
+        }
+        var normEncrypt = ConnectionService.NormalizeEncryptMode(_connEncrypt);
+        if (!string.Equals(normEncrypt, "Mandatory", StringComparison.OrdinalIgnoreCase))
+        {
+            parts.Add($"Encrypt: {normEncrypt}");
+        }
+        if (normEncrypt != "Strict" && !_connTrustServerCert)
+        {
+            parts.Add("Verify Cert");
+        }
+        if (_connTimeoutSeconds.HasValue && _connTimeoutSeconds.Value > 0)
+        {
+            parts.Add($"{_connTimeoutSeconds.Value}s");
+        }
+        return string.Join(" · ", parts);
+    }
+
+    private void CancelModalDbLoad()
+    {
+        if (_modalDbLoadCts != null)
+        {
+            try { _modalDbLoadCts.Cancel(); } catch { }
+            try { _modalDbLoadCts.Dispose(); } catch { }
+            _modalDbLoadCts = null;
+        }
+        _isLoadingModalDbs = false;
+    }
+
+    private void ResetModalConnectionOptions()
+    {
+        CancelModalDbLoad();
+        _connDatabase = "";
+        _connEncrypt = "Mandatory";
+        _connTrustServerCert = true;
+        _connTimeoutSeconds = null;
+        _modalDatabases.Clear();
+        _isModalDbDropdownOpen = false;
+        _modalDbFilterOnInput = false;
+        _modalDbLoadNote = "";
+    }
+
+    private void OnModalDatabaseInput(ChangeEventArgs e)
+    {
+        _connDatabase = e.Value?.ToString() ?? "";
+        _modalDbLoadNote = "";
+        if (_modalDatabases.Count > 0)
+        {
+            _modalDbFilterOnInput = true;
+            _isModalDbDropdownOpen = true;
+        }
+    }
+
+    private void SelectModalDatabase(string db)
+    {
+        _connDatabase = db;
+        _isModalDbDropdownOpen = false;
+        _modalDbFilterOnInput = false;
+        _modalDbLoadNote = "";
+    }
+
+    private async Task ToggleModalDbDropdownAsync()
+    {
+        if (_modalDatabases.Count > 0)
+        {
+            _isModalDbDropdownOpen = !_isModalDbDropdownOpen;
+            _modalDbFilterOnInput = false;
+            return;
+        }
+        await LoadModalDatabasesAsync();
+    }
+
+    private void OnModalDatabaseKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape")
+        {
+            _isModalDbDropdownOpen = false;
+        }
+        else if (e.Key == "Enter" && _isModalDbDropdownOpen && _modalDatabases.Count > 0)
+        {
+            var match = (!_modalDbFilterOnInput || string.IsNullOrWhiteSpace(_connDatabase))
+                ? _modalDatabases.FirstOrDefault()
+                : _modalDatabases.FirstOrDefault(d => d.Contains(_connDatabase, StringComparison.OrdinalIgnoreCase));
+            if (!string.IsNullOrEmpty(match))
+            {
+                _connDatabase = match;
+            }
+            _isModalDbDropdownOpen = false;
+            _modalDbFilterOnInput = false;
+        }
+    }
+
+    private void OnModalEncryptChanged(ChangeEventArgs e)
+    {
+        _connEncrypt = ConnectionService.NormalizeEncryptMode(e.Value?.ToString());
+        if (_connEncrypt == "Strict")
+        {
+            _connTrustServerCert = false;
+        }
+    }
+
+    private void OnModalTrustCertChanged(ChangeEventArgs e)
+    {
+        if (_connEncrypt == "Strict")
+        {
+            _connTrustServerCert = false;
+            return;
+        }
+        _connTrustServerCert = e.Value is bool b ? b : string.Equals(e.Value?.ToString(), "true", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private async Task LoadModalDatabasesAsync()
+    {
+        if (string.IsNullOrWhiteSpace(Server))
+        {
+            _modalDbLoadNote = "Enter a Server Name / IP first.";
+            return;
+        }
+        if (AuthType != "Windows" && string.IsNullOrWhiteSpace(Username))
+        {
+            _modalDbLoadNote = AuthType == "EntraMfa" ? "Enter Email Address first." : "Enter Username first.";
+            return;
+        }
+
+        CancelModalDbLoad();
+        var cts = new CancellationTokenSource();
+        _modalDbLoadCts = cts;
+        var token = cts.Token;
+
+        _isLoadingModalDbs = true;
+        _modalDbLoadNote = "";
+        StateHasChanged();
+
+        try
+        {
+            var dbs = await ConnectionService.GetDatabasesAsync(
+                Server, AuthType, Username, Password,
+                _connDatabase, _connEncrypt, _connTrustServerCert, _connTimeoutSeconds, token);
+            if (token.IsCancellationRequested) return;
+
+            _modalDatabases = dbs;
+            _modalDbFilterOnInput = false;
+            if (dbs.Count > 0)
+            {
+                _isModalDbDropdownOpen = true;
+            }
+            else
+            {
+                _modalDbLoadNote = "No databases returned — you can type the database name directly above.";
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch
+        {
+            if (!token.IsCancellationRequested)
+            {
+                _modalDatabases.Clear();
+                _isModalDbDropdownOpen = false;
+                _modalDbLoadNote = "Could not list databases automatically (master/server access may be restricted) — enter the database name directly above.";
+            }
+        }
+        finally
+        {
+            if (ReferenceEquals(_modalDbLoadCts, cts))
+            {
+                _isLoadingModalDbs = false;
+                StateHasChanged();
+            }
+        }
+    }
+
+    private bool MatchesCurrentProfileOptions(ConnectionService.SavedConnection c)
+    {
+        string db = _connDatabase?.Trim() ?? "";
+        string cDb = c.Database?.Trim() ?? "";
+        string enc = ConnectionService.NormalizeEncryptMode(_connEncrypt);
+        string cEnc = ConnectionService.NormalizeEncryptMode(c.Encrypt);
+        bool trust = enc == "Strict" ? false : _connTrustServerCert;
+        bool cTrust = cEnc == "Strict" ? false : c.TrustServerCertificate;
+        int? timeout = (_connTimeoutSeconds.HasValue && _connTimeoutSeconds.Value > 0) ? _connTimeoutSeconds.Value : null;
+        int? cTimeout = (c.ConnectTimeout.HasValue && c.ConnectTimeout.Value > 0) ? c.ConnectTimeout.Value : null;
+
+        return string.Equals(cDb, db, StringComparison.OrdinalIgnoreCase) &&
+               string.Equals(cEnc, enc, StringComparison.OrdinalIgnoreCase) &&
+               cTrust == trust &&
+               cTimeout == timeout;
+    }
+
     private void LoadConnection(ConnectionService.SavedConnection c)
     {
+        CancelModalDbLoad();
         ActiveConnId = c.Id;
         ConnName = c.Name;
         Server = c.Server;
         AuthType = string.IsNullOrEmpty(c.AuthType) ? (c.UseWindowsAuth ? "Windows" : "SqlServer") : c.AuthType;
         Username = c.Username;
         Password = c.Password;
+        _connDatabase = c.Database ?? "";
+        _connEncrypt = ConnectionService.NormalizeEncryptMode(c.Encrypt);
+        _connTrustServerCert = _connEncrypt == "Strict" ? false : c.TrustServerCertificate;
+        _connTimeoutSeconds = (c.ConnectTimeout.HasValue && c.ConnectTimeout.Value > 0) ? c.ConnectTimeout.Value : null;
+        _modalDatabases.Clear();
+        _isModalDbDropdownOpen = false;
+        _modalDbFilterOnInput = false;
+        _modalDbLoadNote = "";
+        _showConnectionOptions = HasNonDefaultConnectionOptions();
         _showPassword = false;
         ConnString = c.ConnectionString;
         ErrorMsg = "";
@@ -963,12 +1338,15 @@
 
     private void NewConnection()
     {
+        CancelModalDbLoad();
         ActiveConnId = "";
         ConnName = "";
         Server = "";
         AuthType = "Windows";
         Username = "";
         Password = "";
+        ResetModalConnectionOptions();
+        _showConnectionOptions = false;
         _showPassword = false;
         ConnString = "";
         ErrorMsg = "";
@@ -993,6 +1371,8 @@
         {
             CancelConnecting();
         }
+        CancelModalDbLoad();
+        _isModalDbDropdownOpen = false;
         _showPassword = false;
         IsDetailsVisible = false;
     }
@@ -1003,6 +1383,8 @@
         {
             CancelConnecting();
         }
+        CancelModalDbLoad();
+        _isModalDbDropdownOpen = false;
         IsDetailsVisible = false;
         ShowConnectionManager = false;
     }
@@ -1036,16 +1418,21 @@
             string.Equals(c.Server ?? "", Server ?? "", StringComparison.OrdinalIgnoreCase) && 
             string.Equals(c.AuthType ?? "", AuthType ?? "", StringComparison.OrdinalIgnoreCase) && 
             string.Equals(c.Username ?? "", Username ?? "", StringComparison.OrdinalIgnoreCase) &&
-            string.Equals(c.Password ?? "", Password ?? "", StringComparison.Ordinal));
+            string.Equals(c.Password ?? "", Password ?? "", StringComparison.Ordinal) &&
+            MatchesCurrentProfileOptions(c));
 
         if (isAlreadySaved)
         {
             await TriggerToast("Profile already saved.", "info", "bi-info-circle-fill");
             return;
         }
-        ConnString = ConnectionService.BuildConnectionString(Server, AuthType, Username, Password, "");
+        string dbName = _connDatabase?.Trim() ?? "";
+        ConnString = ConnectionService.BuildConnectionString(
+            Server, AuthType, Username, Password, dbName, _connEncrypt, _connTrustServerCert, _connTimeoutSeconds);
         bool isUpdate = !string.IsNullOrEmpty(ActiveConnId);
-        ConnectionService.UpsertConnection(ActiveConnId, ConnName, Server, AuthType, Username, Password, "", ConnString);
+        ConnectionService.UpsertConnection(
+            ActiveConnId, ConnName, Server, AuthType, Username, Password, dbName, ConnString,
+            _connEncrypt, _connTrustServerCert, _connTimeoutSeconds);
         
         var saved = ConnectionService.SavedConnections.FirstOrDefault(c => c.ConnectionString == ConnString && c.Name == (string.IsNullOrWhiteSpace(ConnName) ? "Unnamed Connection" : ConnName));
         if (saved != null) ActiveConnId = saved.Id;
@@ -1082,7 +1469,9 @@
                 }
             }
         }
-        ConnString = ConnectionService.BuildConnectionString(Server, AuthType, Username, Password, "");
+        string dbName = _connDatabase?.Trim() ?? "";
+        ConnString = ConnectionService.BuildConnectionString(
+            Server, AuthType, Username, Password, dbName, _connEncrypt, _connTrustServerCert, _connTimeoutSeconds);
 
         _connectCts?.Cancel();
         _connectCts?.Dispose();
@@ -1110,7 +1499,8 @@
             bool isSaved = ConnectionService.SavedConnections.Any(c => 
                 string.Equals(c.Server, Server, StringComparison.OrdinalIgnoreCase) && 
                 string.Equals(c.AuthType, AuthType, StringComparison.OrdinalIgnoreCase) && 
-                string.Equals(c.Username ?? "", Username ?? "", StringComparison.OrdinalIgnoreCase));
+                string.Equals(c.Username ?? "", Username ?? "", StringComparison.OrdinalIgnoreCase) &&
+                MatchesCurrentProfileOptions(c));
                 
             if (!isSaved)
             {
@@ -1123,7 +1513,13 @@
         }
         else
         {
-            await TriggerToast($"Connection failed: {result.ErrorMessage}", "danger", "bi-exclamation-triangle-fill", 6000);
+            string msg = $"Connection failed: {result.ErrorMessage}";
+            if (string.IsNullOrWhiteSpace(dbName) && ConnectionService.IsDatabaseScopeConnectionHintError(result.ErrorMessage))
+            {
+                _showConnectionOptions = true;
+                msg += "\n\nTip: If your login is restricted to a specific database (or master access is denied), enter the target database name under \"Options > Connect to Database\".";
+            }
+            await TriggerToast(msg, "danger", "bi-exclamation-triangle-fill", 8000);
         }
     }
 
@@ -1134,8 +1530,12 @@
         
         if (save)
         {
-            string baseConnString = ConnectionService.BuildConnectionString(Server, AuthType, Username, Password, "");
-            ConnectionService.UpsertConnection(ActiveConnId, ConnName, Server, AuthType, Username, Password, "", baseConnString);
+            string dbName = _connDatabase?.Trim() ?? "";
+            string baseConnString = ConnectionService.BuildConnectionString(
+                Server, AuthType, Username, Password, dbName, _connEncrypt, _connTrustServerCert, _connTimeoutSeconds);
+            ConnectionService.UpsertConnection(
+                ActiveConnId, ConnName, Server, AuthType, Username, Password, dbName, baseConnString,
+                _connEncrypt, _connTrustServerCert, _connTimeoutSeconds);
             
             var saved = ConnectionService.SavedConnections.FirstOrDefault(c => c.ConnectionString == baseConnString && c.Name == (string.IsNullOrWhiteSpace(ConnName) ? "Unnamed Connection" : ConnName));
             if (saved != null) ActiveConnId = saved.Id;
