@@ -179,6 +179,13 @@ public class SpDebuggerService : IDisposable
                     IsOutput = p.IsOutput
                 };
             }
+            currentVars["@@ROWCOUNT"] = new SpVariableInfo
+            {
+                Name = "@@ROWCOUNT",
+                DataType = "INT",
+                Value = "0",
+                IsSystem = true
+            };
 
             // Pre-seed Snapshot 0 (Initial state before any statement executes)
             var initialStmt = session.Statements.Count > 0 ? session.Statements[0] : null;
@@ -200,7 +207,8 @@ public class SpDebuggerService : IDisposable
                     Value = kv.Value.Value,
                     PreviousValue = null,
                     IsParameter = kv.Value.IsParameter,
-                    IsOutput = kv.Value.IsOutput
+                    IsOutput = kv.Value.IsOutput,
+                    IsSystem = kv.Value.IsSystem
                 };
             }
             session.RecordedSteps.Add(snap0);
@@ -326,7 +334,8 @@ public class SpDebuggerService : IDisposable
                                 Value = vVal,
                                 PreviousValue = prevVal,
                                 IsParameter = matchingParam != null,
-                                IsOutput = matchingParam?.IsOutput ?? false
+                                IsOutput = matchingParam?.IsOutput ?? false,
+                                IsSystem = vName.StartsWith("@@", StringComparison.Ordinal)
                             };
                             currentVars[vName] = updatedVar;
                             targetSnap.Variables[vName] = updatedVar;
@@ -425,7 +434,8 @@ public class SpDebuggerService : IDisposable
                 Value = kv.Value.Value,
                 PreviousValue = kv.Value.Value,
                 IsParameter = kv.Value.IsParameter,
-                IsOutput = kv.Value.IsOutput
+                IsOutput = kv.Value.IsOutput,
+                IsSystem = kv.Value.IsSystem
             };
         }
 
@@ -478,6 +488,7 @@ public class SpDebuggerService : IDisposable
         // 1. Begin Sandbox Transaction
         sb.AppendLine("-- [EXPLOREDB DEBUG SANDBOX: DRY RUN]");
         sb.AppendLine("BEGIN TRANSACTION;");
+        sb.AppendLine("DECLARE @__exploredb_rowcount__ INT = 0;");
         sb.AppendLine();
 
         // 2. Declare and initialize parameters
@@ -526,6 +537,7 @@ public class SpDebuggerService : IDisposable
 
                 sb.AppendLine(stmt.StatementText.TrimEnd(';'));
                 sb.AppendLine(";");
+                sb.AppendLine("SET @__exploredb_rowcount__ = @@ROWCOUNT;");
                 sb.AppendLine();
 
                 EmitProbes(sb, varTypes, allTempTables, allTableVars);
@@ -574,14 +586,15 @@ public class SpDebuggerService : IDisposable
 
         if (stmt is IfStatement ifStmt)
         {
-            var ifStep = session.Statements.FirstOrDefault(s => s.LineNumber == ifStmt.StartLine && s.StatementType == "IF");
+            var ifStep = session.Statements.FirstOrDefault(s => s.LineNumber == ifStmt.StartLine && s.Column == ifStmt.StartColumn && s.StatementType == "IF")
+                         ?? session.Statements.FirstOrDefault(s => s.LineNumber == ifStmt.StartLine && s.StatementType == "IF");
             int ifStepId = ifStep?.StepIndex ?? 0;
 
             sb.AppendLine($"-- STEP {ifStepId}: Line {ifStmt.StartLine} (IF Condition)");
             sb.AppendLine($"SELECT {ifStepId} AS [__EXPLOREDB_STEP__];");
             sb.AppendLine();
 
-            var condText = ExtractFragmentText(ifStmt.Predicate, session.ProcedureDefinition);
+            var condText = ExtractIfPredicateText(ifStmt, session.ProcedureDefinition, rewriteRowCount: true);
             sb.AppendLine($"IF {condText}");
             sb.AppendLine("BEGIN");
 
@@ -625,15 +638,25 @@ public class SpDebuggerService : IDisposable
         TrackTableVariables(stmtText, allTableVars);
 
         var stmtType = SpDebuggerService.GetStatementTypeName(stmt);
-        var step = session.Statements.FirstOrDefault(s => s.LineNumber == stmt.StartLine && s.StatementType == stmtType);
+        var step = session.Statements.FirstOrDefault(s => s.LineNumber == stmt.StartLine && s.Column == stmt.StartColumn && s.StatementType == stmtType)
+                   ?? session.Statements.FirstOrDefault(s => s.LineNumber == stmt.StartLine && s.StatementType == stmtType);
         int stepId = step?.StepIndex ?? 0;
 
         sb.AppendLine($"-- STEP {stepId}: Line {stmt.StartLine} ({stmtType})");
         sb.AppendLine($"SELECT {stepId} AS [__EXPLOREDB_STEP__];");
         sb.AppendLine();
 
-        sb.AppendLine(stmtText.TrimEnd(';'));
+        var emittedStmtText = stmt is WhileStatement
+            ? stmtText
+            : ExtractFragmentTextWithRowCount(stmt, session.ProcedureDefinition);
+        sb.AppendLine(emittedStmtText.TrimEnd(';'));
         sb.AppendLine(";");
+
+        bool preservesRowCount = stmt is DeclareVariableStatement declStmt && declStmt.Declarations.All(d => d.Value == null);
+        if (!preservesRowCount)
+        {
+            sb.AppendLine("SET @__exploredb_rowcount__ = @@ROWCOUNT;");
+        }
         sb.AppendLine();
 
         EmitProbes(sb, varTypes, allTempTables, allTableVars);
@@ -669,20 +692,15 @@ public class SpDebuggerService : IDisposable
 
     private static void EmitProbes(StringBuilder sb, Dictionary<string, string> varTypes, List<string> allTempTables, List<string> allTableVars)
     {
-        if (varTypes.Count > 0)
+        sb.AppendLine("SELECT [__EXPLOREDB_VAR_NAME__], [DataType], [Val] FROM (");
+        sb.AppendLine("  SELECT '@@ROWCOUNT' AS [__EXPLOREDB_VAR_NAME__], 'INT' AS [DataType], TRY_CONVERT(NVARCHAR(4000), @__exploredb_rowcount__) AS [Val]");
+        foreach (var kvp in varTypes)
         {
-            sb.AppendLine("SELECT [__EXPLOREDB_VAR_NAME__], [DataType], [Val] FROM (");
-            int vIdx = 0;
-            foreach (var kvp in varTypes)
-            {
-                var varName = kvp.Key;
-                var dataType = kvp.Value.Replace("'", "''");
-                var union = vIdx > 0 ? "UNION ALL " : "";
-                sb.AppendLine($"  {union}SELECT '{varName}' AS [__EXPLOREDB_VAR_NAME__], '{dataType}' AS [DataType], TRY_CONVERT(NVARCHAR(4000), {varName}) AS [Val]");
-                vIdx++;
-            }
-            sb.AppendLine(") AS [_vars];");
+            var varName = kvp.Key;
+            var dataType = kvp.Value.Replace("'", "''");
+            sb.AppendLine($"  UNION ALL SELECT '{varName}' AS [__EXPLOREDB_VAR_NAME__], '{dataType}' AS [DataType], TRY_CONVERT(NVARCHAR(4000), {varName}) AS [Val]");
         }
+        sb.AppendLine(") AS [_vars];");
 
         foreach (var tt in allTempTables)
         {
@@ -710,6 +728,105 @@ public class SpDebuggerService : IDisposable
             return fullScript.Substring(fragment.StartOffset, fragment.FragmentLength).Trim();
         }
         return string.Empty;
+    }
+
+    internal static string ExtractIfPredicateText(IfStatement ifStmt, string fullScript, bool rewriteRowCount = false)
+    {
+        if (ifStmt.Predicate == null) return string.Empty;
+
+        // ScriptDom's ExistsPredicate has StartOffset/FirstTokenIndex pointing to '(' rather than 'EXISTS'.
+        // Starting from the first non-trivia token after 'IF' through Predicate.LastTokenIndex keeps keywords like 'EXISTS'.
+        var tokens = ifStmt.ScriptTokenStream;
+        if (tokens != null && ifStmt.FirstTokenIndex >= 0 && ifStmt.Predicate.LastTokenIndex >= 0 &&
+            ifStmt.Predicate.LastTokenIndex < tokens.Count)
+        {
+            int startIdx = ifStmt.FirstTokenIndex + 1;
+            while (startIdx <= ifStmt.Predicate.LastTokenIndex &&
+                   (tokens[startIdx].TokenType == TSqlTokenType.WhiteSpace ||
+                    tokens[startIdx].TokenType == TSqlTokenType.SingleLineComment ||
+                    tokens[startIdx].TokenType == TSqlTokenType.MultilineComment))
+            {
+                startIdx++;
+            }
+
+            if (startIdx <= ifStmt.Predicate.LastTokenIndex)
+            {
+                int startOffset = tokens[startIdx].Offset;
+                var lastTok = tokens[ifStmt.Predicate.LastTokenIndex];
+                int endOffset = lastTok.Offset + (lastTok.Text?.Length ?? 0);
+                if (startOffset >= 0 && endOffset > startOffset && endOffset <= fullScript.Length)
+                {
+                    return ExtractSliceWithRowCount(fullScript, tokens, startIdx, ifStmt.Predicate.LastTokenIndex, startOffset, endOffset, rewriteRowCount);
+                }
+            }
+        }
+
+        return ExtractFragmentText(ifStmt.Predicate, fullScript);
+    }
+
+    internal static string ExtractFragmentTextWithRowCount(TSqlFragment fragment, string fullScript)
+    {
+        if (fragment.StartOffset < 0 || fragment.FragmentLength <= 0 ||
+            fragment.StartOffset + fragment.FragmentLength > fullScript.Length)
+        {
+            return string.Empty;
+        }
+
+        int startOffset = fragment.StartOffset;
+        int endOffset = startOffset + fragment.FragmentLength;
+        return ExtractSliceWithRowCount(
+            fullScript,
+            fragment.ScriptTokenStream,
+            fragment.FirstTokenIndex,
+            fragment.LastTokenIndex,
+            startOffset,
+            endOffset,
+            rewriteRowCount: true);
+    }
+
+    private static string ExtractSliceWithRowCount(
+        string fullScript,
+        IList<TSqlParserToken>? tokens,
+        int firstTokenIndex,
+        int lastTokenIndex,
+        int startOffset,
+        int endOffset,
+        bool rewriteRowCount)
+    {
+        if (!rewriteRowCount || tokens == null || firstTokenIndex < 0 || lastTokenIndex < firstTokenIndex || lastTokenIndex >= tokens.Count)
+        {
+            return fullScript.Substring(startOffset, endOffset - startOffset).Trim();
+        }
+
+        StringBuilder? sb = null;
+        int cursor = startOffset;
+
+        for (int i = firstTokenIndex; i <= lastTokenIndex; i++)
+        {
+            var tok = tokens[i];
+            if (tok.TokenType == TSqlTokenType.Variable &&
+                string.Equals(tok.Text, "@@ROWCOUNT", StringComparison.OrdinalIgnoreCase) &&
+                tok.Offset >= cursor &&
+                tok.Offset + tok.Text.Length <= endOffset)
+            {
+                sb ??= new StringBuilder(endOffset - startOffset + 32);
+                sb.Append(fullScript, cursor, tok.Offset - cursor);
+                sb.Append("@__exploredb_rowcount__");
+                cursor = tok.Offset + tok.Text.Length;
+            }
+        }
+
+        if (sb == null)
+        {
+            return fullScript.Substring(startOffset, endOffset - startOffset).Trim();
+        }
+
+        if (cursor < endOffset)
+        {
+            sb.Append(fullScript, cursor, endOffset - cursor);
+        }
+
+        return sb.ToString().Trim();
     }
 
     internal static string GetStatementTypeName(TSqlStatement stmt) => stmt switch

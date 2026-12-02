@@ -119,7 +119,13 @@ public class QueryExecutionService
             }
         }
 
+        const int CancelGraceTimeoutMs = 200;
+
         var cts = new CancellationTokenSource();
+        long runId = tab.BeginNewExecution();
+        string historyConnStr = tab.ConnectionString;
+        string historyConnName = tab.ConnectionName;
+
         tab.IsExecuting = true;
         tab.IsCancelling = false;
         tab.HasExecuted = true;
@@ -148,14 +154,235 @@ public class QueryExecutionService
             fallbackTableName = fromMatch.Groups[1].Value.Trim();
         }
 
-        // Run connection, execution, and synchronous TDS draining entirely off the Blazor UI SynchronizationContext.
-        await Task.Run(async () =>
+        int cancelRequested = 0;
+        int cmdCancelSent = 0;
+        int isFinalized = 0;
+        int isDetached = 0;
+        int readerStarted = 0;
+        int currentTableAddedToTab = 0;
+
+        SqlConnection? activeConn = null;
+        SqlCommand? activeCmd = null;
+        SqlDataReader? activeReader = null;
+        SqlInfoMessageEventHandler? infoHandler = null;
+        CancellationTokenRegistration ctr = default;
+        QueryResultTable? currentStreamingTable = null;
+
+        var ct = cts.Token;
+        var uiFinishedTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        bool IsCancelled() => ct.IsCancellationRequested || tab.IsCancelling || Volatile.Read(ref cancelRequested) != 0;
+
+        async Task SafeInvokeUiAsync(Func<Task> uiWork)
         {
-            QueryResultTable? currentStreamingTable = null;
-            bool currentTableAddedToTab = false;
-            var ct = cts.Token;
+            try
+            {
+                await request.InvokeOnUiAsync(() =>
+                {
+                    if (tab.ActiveExecutionId != runId) return Task.CompletedTask;
+                    return uiWork();
+                }).ConfigureAwait(false);
+            }
+            catch { }
+        }
+
+        void SendCommandCancelOnce()
+        {
+            var cmdToCancel = Volatile.Read(ref activeCmd);
+            if (cmdToCancel == null) return;
+            if (Interlocked.CompareExchange(ref cmdCancelSent, 1, 0) != 0) return;
+
+            _ = Task.Run(() =>
+            {
+                try { cmdToCancel.Cancel(); } catch { }
+            });
+        }
+
+        async Task FinalizeTabUiAsync(
+            bool finalizeStreamingFromWorker,
+            bool cancelledOutcome,
+            bool isSuccessOutcome,
+            string finalTab,
+            string? logError)
+        {
+            if (connWatch.IsRunning) connWatch.Stop();
+            if (queryWatch.IsRunning) queryWatch.Stop();
+
+            long connMs = connWatch.ElapsedMilliseconds;
+            long queryMs = queryWatch.ElapsedMilliseconds;
+            long totalMs = queryMs > 0 ? (connMs + queryMs) : connMs;
+
+            if (finalizeStreamingFromWorker)
+            {
+                var tbl = Volatile.Read(ref currentStreamingTable);
+                if (tbl != null)
+                {
+                    tbl.PublishWrittenRows();
+                    tbl.IsComplete = true;
+                    if (tbl.RowCount > 0)
+                    {
+                        Interlocked.Exchange(ref currentTableAddedToTab, 1);
+                        var partialTable = tbl;
+                        await SafeInvokeUiAsync(() =>
+                        {
+                            if (!tab.ResultSets.Contains(partialTable))
+                            {
+                                tab.ResultSets.Add(partialTable);
+                            }
+                            return Task.CompletedTask;
+                        }).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        tbl.NotifyRowsUpdated();
+                    }
+                }
+            }
+
+            if (cancelledOutcome)
+            {
+                var streamingTbl = Volatile.Read(ref currentStreamingTable);
+                int partialTotal = 0;
+                await SafeInvokeUiAsync(() =>
+                {
+                    if (streamingTbl != null && streamingTbl.RowCount > 0 && !tab.ResultSets.Contains(streamingTbl))
+                    {
+                        tab.ResultSets.Add(streamingTbl);
+                    }
+                    foreach (var rs in tab.ResultSets.OfType<QueryResultTable>())
+                    {
+                        rs.IsComplete = true;
+                    }
+                    partialTotal = tab.ResultSets.OfType<QueryResultTable>().Sum(t => t.RowCount);
+                    return Task.CompletedTask;
+                }).ConfigureAwait(false);
+
+                if (partialTotal > 0)
+                {
+                    pendingMessages.Enqueue($"({partialTotal:N0} {(partialTotal == 1 ? "row" : "rows")} returned - Execution cancelled by user)");
+                    finalTab = "Results";
+                }
+                else
+                {
+                    pendingMessages.Enqueue(request.IsPopout ? "Query execution was canceled by the user." : "Execution cancelled by user.");
+                    finalTab = "Messages";
+                }
+                pendingMessages.Enqueue("");
+                logError = "Cancelled";
+            }
+
+            if (isSuccessOutcome)
+            {
+                Serilog.Log.Information(
+                    request.IsPopout
+                        ? "Query executed in {ExecTimeMs}ms (query: {QueryTimeMs}ms, conn: {ConnTimeMs}ms) on {Server}/{Database} [{TabName}] (Popout)"
+                        : "Query executed in {ExecTimeMs}ms (query: {QueryTimeMs}ms, conn: {ConnTimeMs}ms) on {Server}/{Database} [{TabName}]",
+                    totalMs,
+                    queryMs,
+                    connMs,
+                    string.IsNullOrEmpty(serverName) ? "Server" : serverName,
+                    string.IsNullOrEmpty(dbName) ? "Database" : dbName,
+                    tab.Name);
+            }
+            else if (!string.IsNullOrEmpty(logError))
+            {
+                Serilog.Log.Information(
+                    request.IsPopout
+                        ? "Query finished with {Status} in {ExecTimeMs}ms on {Server}/{Database} [{TabName}] (Popout): {Error}"
+                        : "Query finished with {Status} in {ExecTimeMs}ms on {Server}/{Database} [{TabName}]: {Error}",
+                    logError == "Cancelled" ? "Cancellation" : "Error",
+                    totalMs,
+                    string.IsNullOrEmpty(serverName) ? "Server" : serverName,
+                    string.IsNullOrEmpty(dbName) ? "Database" : dbName,
+                    tab.Name,
+                    logError);
+            }
+
+            await SafeInvokeUiAsync(() =>
+            {
+                tab.LastConnectionTimeMs = connMs;
+                tab.LastQueryTimeMs = queryMs;
+                tab.LastExecutionTimeMs = totalMs;
+
+                if (!pendingMessages.IsEmpty)
+                {
+                    var drained = new List<QueryOutputMessage>();
+                    while (pendingMessages.TryDequeue(out var msg))
+                    {
+                        drained.Add(msg);
+                    }
+                    if (drained.Count > 0)
+                    {
+                        tab.AddMessages(drained);
+                    }
+                }
+
+                tab.AddCompletionTime();
+                tab.IsExecuting = false;
+                tab.IsCancelling = false;
+                tab.CancelAction = null;
+                tab.QueryCts = null;
+                request.SetActiveResultTab?.Invoke(finalTab);
+                request.NotifyUi?.Invoke();
+                return Task.CompletedTask;
+            }).ConfigureAwait(false);
+
+            uiFinishedTcs.TrySetResult(true);
+        }
+
+        async Task WaitGracePeriodAndDetachAsync()
+        {
+            try
+            {
+                var completed = await Task.WhenAny(uiFinishedTcs.Task, Task.Delay(CancelGraceTimeoutMs)).ConfigureAwait(false);
+                if (completed == uiFinishedTcs.Task) return;
+
+                if (Interlocked.CompareExchange(ref isFinalized, 1, 0) != 0) return;
+                Volatile.Write(ref isDetached, 1);
+
+                await FinalizeTabUiAsync(
+                    finalizeStreamingFromWorker: false,
+                    cancelledOutcome: true,
+                    isSuccessOutcome: false,
+                    finalTab: "Messages",
+                    logError: null).ConfigureAwait(false);
+            }
+            catch
+            {
+                uiFinishedTcs.TrySetResult(true);
+            }
+        }
+
+        void RequestCancelInternal()
+        {
+            if (Interlocked.CompareExchange(ref cancelRequested, 1, 0) != 0) return;
+
+            _ = WaitGracePeriodAndDetachAsync();
+
+            try
+            {
+                if (!cts.IsCancellationRequested)
+                {
+                    cts.Cancel();
+                }
+            }
+            catch { }
+
+            if (Volatile.Read(ref readerStarted) != 0)
+            {
+                SendCommandCancelOnce();
+            }
+        }
+
+        tab.CancelAction = RequestCancelInternal;
+        ctr = ct.Register(() => _ = Task.Run(RequestCancelInternal), useSynchronizationContext: false);
+
+        // Run connection, execution, and synchronous TDS draining entirely off the Blazor UI SynchronizationContext.
+        _ = Task.Run(async () =>
+        {
             long lastMessageFlushTicks = Environment.TickCount64;
             int msgFlushScheduled = 0;
+            bool wasCancelledOutcome = false;
 
             void FlushPendingMessagesToTab()
             {
@@ -173,14 +400,16 @@ public class QueryExecutionService
 
             void ScheduleMessageFlush()
             {
+                if (Volatile.Read(ref isDetached) != 0 || Volatile.Read(ref isFinalized) != 0 || tab.ActiveExecutionId != runId) return;
                 long now = Environment.TickCount64;
                 if (now - Interlocked.Read(ref lastMessageFlushTicks) < 120) return;
                 if (Interlocked.CompareExchange(ref msgFlushScheduled, 1, 0) != 0) return;
 
-                _ = request.InvokeOnUiAsync(() =>
+                _ = SafeInvokeUiAsync(() =>
                 {
                     Interlocked.Exchange(ref lastMessageFlushTicks, Environment.TickCount64);
                     Interlocked.Exchange(ref msgFlushScheduled, 0);
+                    if (Volatile.Read(ref isDetached) != 0 || Volatile.Read(ref isFinalized) != 0) return Task.CompletedTask;
                     FlushPendingMessagesToTab();
                     request.NotifyUi?.Invoke();
                     return Task.CompletedTask;
@@ -189,13 +418,21 @@ public class QueryExecutionService
 
             try
             {
+                if (IsCancelled() || Volatile.Read(ref isDetached) != 0)
+                {
+                    throw new OperationCanceledException(ct);
+                }
+
                 connWatch.Start();
-                using var conn = new SqlConnection(effectiveConnStr);
+                var conn = new SqlConnection(effectiveConnStr);
+                Volatile.Write(ref activeConn, conn);
                 dbName = conn.Database;
                 serverName = conn.DataSource;
 
-                conn.InfoMessage += (_, args) =>
+                infoHandler = (_, args) =>
                 {
+                    if (Volatile.Read(ref isDetached) != 0 || Volatile.Read(ref isFinalized) != 0 || tab.ActiveExecutionId != runId) return;
+
                     foreach (SqlError err in args.Errors)
                     {
                         if (err.Class > 10)
@@ -215,30 +452,33 @@ public class QueryExecutionService
                     }
                     ScheduleMessageFlush();
                 };
+                conn.InfoMessage += infoHandler;
 
-                tab.CancelAction = () => { try { conn.Close(); } catch { } };
                 await conn.OpenAsync(ct).ConfigureAwait(false);
                 connWatch.Stop();
 
+                if (IsCancelled() || Volatile.Read(ref isDetached) != 0)
+                {
+                    throw new OperationCanceledException(ct);
+                }
+
                 queryWatch.Start();
 
-                using var cmd = conn.CreateCommand();
+                var cmd = conn.CreateCommand();
+                Volatile.Write(ref activeCmd, cmd);
                 cmd.CommandText = request.QueryText;
                 cmd.CommandTimeout = 0;
 
-                tab.CancelAction = () =>
-                {
-                    try { cmd.Cancel(); } catch { }
-                    try { conn.Close(); } catch { }
-                };
+                var reader = await cmd.ExecuteReaderAsync(CommandBehavior.SequentialAccess, ct).ConfigureAwait(false);
+                Volatile.Write(ref activeReader, reader);
+                Volatile.Write(ref readerStarted, 1);
 
-                using var ctr = ct.Register(() =>
+                if (IsCancelled() || Volatile.Read(ref isDetached) != 0)
                 {
-                    try { cmd.Cancel(); } catch { }
-                    try { conn.Close(); } catch { }
-                });
+                    SendCommandCancelOnce();
+                    throw new OperationCanceledException(ct);
+                }
 
-                using var reader = await cmd.ExecuteReaderAsync(CommandBehavior.SequentialAccess, ct).ConfigureAwait(false);
                 int affectedStatementCount = 0;
                 var flushWatch = Stopwatch.StartNew();
 
@@ -265,34 +505,38 @@ public class QueryExecutionService
                             {
                                 TableName = fallbackTableName
                             };
-                            currentStreamingTable = table;
-                            currentTableAddedToTab = false;
+                            Volatile.Write(ref currentStreamingTable, table);
+                            Volatile.Write(ref currentTableAddedToTab, 0);
                             flushWatch.Restart();
 
                             // Synchronous Read() on ThreadPool avoids per-row ReadAsync Task overhead and dispatcher hops.
                             while (reader.Read())
                             {
-                                if (ct.IsCancellationRequested || tab.IsCancelling)
+                                if (IsCancelled() || Volatile.Read(ref isDetached) != 0)
                                 {
+                                    SendCommandCancelOnce();
                                     throw new OperationCanceledException(ct);
                                 }
 
                                 int written = table.AppendRowFromReader(reader);
 
-                                if (!currentTableAddedToTab)
+                                if (Volatile.Read(ref currentTableAddedToTab) == 0)
                                 {
                                     if (written >= 100 || flushWatch.ElapsedMilliseconds >= 40)
                                     {
                                         table.PublishWrittenRows();
-                                        currentTableAddedToTab = true;
-                                        var addedTable = table;
-                                        await request.InvokeOnUiAsync(() =>
+                                        if (Interlocked.CompareExchange(ref currentTableAddedToTab, 1, 0) == 0)
                                         {
-                                            tab.ResultSets.Add(addedTable);
-                                            request.SetActiveResultTab?.Invoke("Results");
-                                            request.NotifyUi?.Invoke();
-                                            return Task.CompletedTask;
-                                        }).ConfigureAwait(false);
+                                            var addedTable = table;
+                                            await SafeInvokeUiAsync(() =>
+                                            {
+                                                if (IsCancelled() || Volatile.Read(ref isDetached) != 0) return Task.CompletedTask;
+                                                tab.ResultSets.Add(addedTable);
+                                                request.SetActiveResultTab?.Invoke("Results");
+                                                request.NotifyUi?.Invoke();
+                                                return Task.CompletedTask;
+                                            }).ConfigureAwait(false);
+                                        }
                                         flushWatch.Restart();
                                     }
                                 }
@@ -304,16 +548,21 @@ public class QueryExecutionService
                                 }
                             }
 
+                            if (IsCancelled() || Volatile.Read(ref isDetached) != 0)
+                            {
+                                throw new OperationCanceledException(ct);
+                            }
+
                             table.PublishWrittenRows();
                             table.IsComplete = true;
-                            currentStreamingTable = null;
+                            Volatile.Write(ref currentStreamingTable, null);
 
-                            if (!currentTableAddedToTab)
+                            if (Interlocked.CompareExchange(ref currentTableAddedToTab, 1, 0) == 0)
                             {
-                                currentTableAddedToTab = true;
                                 var completedTable = table;
-                                await request.InvokeOnUiAsync(() =>
+                                await SafeInvokeUiAsync(() =>
                                 {
+                                    if (IsCancelled() || Volatile.Read(ref isDetached) != 0) return Task.CompletedTask;
                                     tab.ResultSets.Add(completedTable);
                                     request.SetActiveResultTab?.Invoke("Results");
                                     request.NotifyUi?.Invoke();
@@ -342,15 +591,15 @@ public class QueryExecutionService
                             }
                         }
                     }
-                    catch (Exception ex) when (ex is not OperationCanceledException && !ct.IsCancellationRequested && !tab.IsCancelling)
+                    catch (Exception ex) when (ex is not OperationCanceledException && !IsCancelled() && Volatile.Read(ref isDetached) == 0)
                     {
                         pendingMessages.Enqueue(new QueryOutputMessage($"Error reading result set: {ex.Message}", isError: true));
                         break;
                     }
                 }
-                while (!ct.IsCancellationRequested && !tab.IsCancelling && reader.NextResult());
+                while (!IsCancelled() && Volatile.Read(ref isDetached) == 0 && reader.NextResult());
 
-                if (ct.IsCancellationRequested || tab.IsCancelling)
+                if (IsCancelled() || Volatile.Read(ref isDetached) != 0)
                 {
                     throw new OperationCanceledException(ct);
                 }
@@ -367,45 +616,9 @@ public class QueryExecutionService
                 finalResultTab = tab.ResultSets.Count == 0 ? "Messages" : "Results";
                 isSuccess = true;
             }
-            catch (Exception ex) when (ex is OperationCanceledException || ct.IsCancellationRequested || tab.IsCancelling)
+            catch (Exception ex) when (ex is OperationCanceledException || IsCancelled() || Volatile.Read(ref isDetached) != 0)
             {
-                if (currentStreamingTable != null)
-                {
-                    currentStreamingTable.PublishWrittenRows();
-                    currentStreamingTable.IsComplete = true;
-                    if (!currentTableAddedToTab && currentStreamingTable.RowCount > 0)
-                    {
-                        currentTableAddedToTab = true;
-                        var partialTable = currentStreamingTable;
-                        await request.InvokeOnUiAsync(() =>
-                        {
-                            tab.ResultSets.Add(partialTable);
-                            return Task.CompletedTask;
-                        }).ConfigureAwait(false);
-                    }
-                    else
-                    {
-                        currentStreamingTable.NotifyRowsUpdated();
-                    }
-                }
-
-                foreach (var rs in tab.ResultSets.OfType<QueryResultTable>())
-                {
-                    rs.IsComplete = true;
-                }
-
-                int partialTotal = tab.ResultSets.OfType<QueryResultTable>().Sum(t => t.RowCount);
-                if (partialTotal > 0)
-                {
-                    pendingMessages.Enqueue($"({partialTotal:N0} {(partialTotal == 1 ? "row" : "rows")} returned - Execution cancelled by user)");
-                    finalResultTab = "Results";
-                }
-                else
-                {
-                    pendingMessages.Enqueue(request.IsPopout ? "Query execution was canceled by the user." : "Execution cancelled by user.");
-                    finalResultTab = "Messages";
-                }
-                pendingMessages.Enqueue("");
+                wasCancelledOutcome = true;
                 errorMessage = "Cancelled";
             }
             catch (SqlException sqlEx)
@@ -436,60 +649,36 @@ public class QueryExecutionService
             }
             finally
             {
-                if (connWatch.IsRunning) connWatch.Stop();
-                if (queryWatch.IsRunning) queryWatch.Stop();
+                bool wonFinalize = Interlocked.CompareExchange(ref isFinalized, 1, 0) == 0;
+                bool cancelledOrDetached = wasCancelledOutcome || IsCancelled() || Volatile.Read(ref isDetached) != 0;
 
-                long connMs = connWatch.ElapsedMilliseconds;
-                long queryMs = queryWatch.ElapsedMilliseconds;
-                long totalMs = queryMs > 0 ? (connMs + queryMs) : connMs;
-
-                tab.LastConnectionTimeMs = connMs;
-                tab.LastQueryTimeMs = queryMs;
-                tab.LastExecutionTimeMs = totalMs;
-
-                if (isSuccess)
+                if (!cancelledOrDetached)
                 {
-                    Serilog.Log.Information(
-                        request.IsPopout
-                            ? "Query executed in {ExecTimeMs}ms (query: {QueryTimeMs}ms, conn: {ConnTimeMs}ms) on {Server}/{Database} [{TabName}] (Popout)"
-                            : "Query executed in {ExecTimeMs}ms (query: {QueryTimeMs}ms, conn: {ConnTimeMs}ms) on {Server}/{Database} [{TabName}]",
-                        tab.LastExecutionTimeMs,
-                        tab.LastQueryTimeMs,
-                        tab.LastConnectionTimeMs,
-                        string.IsNullOrEmpty(serverName) ? "Server" : serverName,
-                        string.IsNullOrEmpty(dbName) ? "Database" : dbName,
-                        tab.Name);
-                }
-                else if (!string.IsNullOrEmpty(errorMessage))
-                {
-                    Serilog.Log.Information(
-                        request.IsPopout
-                            ? "Query finished with {Status} in {ExecTimeMs}ms on {Server}/{Database} [{TabName}] (Popout): {Error}"
-                            : "Query finished with {Status} in {ExecTimeMs}ms on {Server}/{Database} [{TabName}]: {Error}",
-                        errorMessage == "Cancelled" ? "Cancellation" : "Error",
-                        tab.LastExecutionTimeMs,
-                        string.IsNullOrEmpty(serverName) ? "Server" : serverName,
-                        string.IsNullOrEmpty(dbName) ? "Database" : dbName,
-                        tab.Name,
-                        errorMessage);
+                    DisposeSqlResources(activeReader, activeCmd, activeConn, infoHandler, ctr, cts, closeConnFirst: false);
                 }
 
-                await request.InvokeOnUiAsync(() =>
+                if (wonFinalize)
                 {
-                    FlushPendingMessagesToTab();
-                    tab.AddCompletionTime();
-                    tab.IsExecuting = false;
-                    tab.IsCancelling = false;
-                    tab.CancelAction = null;
-                    tab.QueryCts = null;
-                    request.SetActiveResultTab?.Invoke(finalResultTab);
-                    request.NotifyUi?.Invoke();
-                    return Task.CompletedTask;
-                }).ConfigureAwait(false);
+                    await FinalizeTabUiAsync(
+                        finalizeStreamingFromWorker: true,
+                        cancelledOutcome: cancelledOrDetached,
+                        isSuccessOutcome: isSuccess && !cancelledOrDetached,
+                        finalTab: finalResultTab,
+                        logError: errorMessage).ConfigureAwait(false);
+                }
+                else
+                {
+                    uiFinishedTcs.TrySetResult(true);
+                }
 
-                cts.Dispose();
+                if (cancelledOrDetached)
+                {
+                    _ = Task.Run(() => DisposeSqlResources(activeReader, activeCmd, activeConn, infoHandler, ctr, cts, closeConnFirst: true));
+                }
             }
-        }).ConfigureAwait(false);
+        });
+
+        await uiFinishedTcs.Task.ConfigureAwait(false);
 
         if (request.SaveHistory && (!string.IsNullOrWhiteSpace(request.FullScript) || !string.IsNullOrWhiteSpace(tab.Content)))
         {
@@ -500,9 +689,33 @@ public class QueryExecutionService
                 scriptToSave,
                 serverName,
                 dbName,
-                tab.ConnectionString,
-                tab.ConnectionName);
+                historyConnStr,
+                historyConnName);
         }
+    }
+
+    private static void DisposeSqlResources(
+        SqlDataReader? reader,
+        SqlCommand? cmd,
+        SqlConnection? conn,
+        SqlInfoMessageEventHandler? infoHandler,
+        CancellationTokenRegistration ctr,
+        CancellationTokenSource? cts,
+        bool closeConnFirst)
+    {
+        if (conn != null && infoHandler != null)
+        {
+            try { conn.InfoMessage -= infoHandler; } catch { }
+        }
+        if (closeConnFirst)
+        {
+            try { conn?.Close(); } catch { }
+        }
+        try { reader?.Dispose(); } catch { }
+        try { cmd?.Dispose(); } catch { }
+        try { conn?.Dispose(); } catch { }
+        try { ctr.Dispose(); } catch { }
+        try { cts?.Dispose(); } catch { }
     }
 
     public static string StripLeadingComments(string sql)

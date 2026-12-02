@@ -13,6 +13,7 @@ public class SpVariableInfo
     public bool HasChanged => PreviousValue != null && PreviousValue != Value;
     public bool IsParameter { get; set; }
     public bool IsOutput { get; set; }
+    public bool IsSystem { get; set; }
 }
 
 public class SpTempTableInfo

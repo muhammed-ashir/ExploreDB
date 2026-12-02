@@ -95,7 +95,7 @@ public class WindowManagerService
                 {
                     if (tab.QueryCts != null && !tab.QueryCts.IsCancellationRequested)
                     {
-                        try { tab.QueryCts.Cancel(); } catch { }
+                        tab.RequestCancel();
                     }
                     _queryStateService.Tabs.Remove(tab);
                 }

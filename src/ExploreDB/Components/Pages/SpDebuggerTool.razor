@@ -627,7 +627,11 @@
                                                 <tr class="@(v.HasChanged ? "var-changed-row" : "")">
                                                     <td class="ps-3 py-2 font-monospace fw-semibold" style="@(v.HasChanged ? "color: #f59e0b !important;" : "color: var(--app-text);")">
                                                         @v.Name
-                                                        @if (v.IsParameter)
+                                                        @if (v.IsSystem)
+                                                        {
+                                                            <span class="badge bg-primary-subtle text-primary ms-1" style="font-size: 0.65rem;">SYS</span>
+                                                        }
+                                                        else if (v.IsParameter)
                                                         {
                                                             if (v.IsOutput)
                                                             {
@@ -1355,10 +1359,12 @@
         _session?.CurrentSnapshot?.Variables ?? new Dictionary<string, SpVariableInfo>(StringComparer.OrdinalIgnoreCase);
 
     private IEnumerable<SpVariableInfo> FilteredVariables =>
-        CurrentSnapshotVariables.Values.Where(v =>
-            string.IsNullOrWhiteSpace(_varFilter) ||
-            v.Name.Contains(_varFilter, StringComparison.OrdinalIgnoreCase) ||
-            v.DataType.Contains(_varFilter, StringComparison.OrdinalIgnoreCase));
+        CurrentSnapshotVariables.Values
+            .Where(v =>
+                string.IsNullOrWhiteSpace(_varFilter) ||
+                v.Name.Contains(_varFilter, StringComparison.OrdinalIgnoreCase) ||
+                v.DataType.Contains(_varFilter, StringComparison.OrdinalIgnoreCase))
+            .OrderBy(v => v.IsParameter ? 0 : (v.IsSystem ? 1 : 2));
 
     private List<SpTempTableInfo> CurrentSnapshotTempTables =>
         _session?.CurrentSnapshot?.TempTables ?? new List<SpTempTableInfo>();

@@ -1870,8 +1870,7 @@
         {
             if (tabToRemove.QueryCts != null && !tabToRemove.QueryCts.IsCancellationRequested)
             {
-                try { tabToRemove.CancelAction?.Invoke(); } catch { }
-                try { tabToRemove.QueryCts.Cancel(); } catch { }
+                tabToRemove.RequestCancel();
             }
             QueryStateService.Tabs.Remove(tabToRemove);
 
@@ -2005,8 +2004,7 @@
         {
             if (tab.QueryCts != null && !tab.QueryCts.IsCancellationRequested)
             {
-                try { tab.CancelAction?.Invoke(); } catch { }
-                try { tab.QueryCts.Cancel(); } catch { }
+                tab.RequestCancel();
             }
             QueryStateService.Tabs.Remove(tab);
         }
@@ -2043,8 +2041,7 @@
         {
             if (tab.QueryCts != null && !tab.QueryCts.IsCancellationRequested)
             {
-                try { tab.CancelAction?.Invoke(); } catch { }
-                try { tab.QueryCts.Cancel(); } catch { }
+                tab.RequestCancel();
             }
             QueryStateService.Tabs.Remove(tab);
         }
@@ -2074,8 +2071,7 @@
         {
             if (tab.QueryCts != null && !tab.QueryCts.IsCancellationRequested)
             {
-                try { tab.CancelAction?.Invoke(); } catch { }
-                try { tab.QueryCts.Cancel(); } catch { }
+                tab.RequestCancel();
             }
             QueryStateService.Tabs.Remove(tab);
         }
@@ -2124,8 +2120,7 @@
         {
             if (tab.QueryCts != null && !tab.QueryCts.IsCancellationRequested)
             {
-                try { tab.CancelAction?.Invoke(); } catch { }
-                try { tab.QueryCts.Cancel(); } catch { }
+                tab.RequestCancel();
             }
         }
         
@@ -2568,12 +2563,7 @@
         {
             tabToCancel.IsCancelling = true;
             StateHasChanged();
-
-            Task.Run(() =>
-            {
-                try { tabToCancel.CancelAction?.Invoke(); } catch { }
-                try { tabToCancel.QueryCts?.Cancel(); } catch { }
-            });
+            tabToCancel.RequestCancel();
         }
     }
 

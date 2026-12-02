@@ -169,6 +169,34 @@ public class QueryTab
     public CancellationTokenSource? QueryCts { get; set; }
     [System.Text.Json.Serialization.JsonIgnore]
     public bool IsPoppedOut { get; set; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    private long _executionGeneration;
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public long ActiveExecutionId => Volatile.Read(ref _executionGeneration);
+
+    public long BeginNewExecution() => Interlocked.Increment(ref _executionGeneration);
+
+    public void RequestCancel()
+    {
+        var cancelAction = CancelAction;
+        var cts = QueryCts;
+        if (cancelAction == null && cts == null) return;
+
+        _ = Task.Run(() =>
+        {
+            try { cancelAction?.Invoke(); } catch { }
+            try
+            {
+                if (cts != null && !cts.IsCancellationRequested)
+                {
+                    cts.Cancel();
+                }
+            }
+            catch { }
+        });
+    }
 }
 
 public enum QueryMode { Select, Update, Delete }

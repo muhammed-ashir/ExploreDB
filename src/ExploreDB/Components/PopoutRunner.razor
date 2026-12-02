@@ -1222,12 +1222,7 @@
         {
             ActiveTab.IsCancelling = true;
             StateHasChanged();
-
-            Task.Run(() =>
-            {
-                try { ActiveTab.CancelAction?.Invoke(); } catch { }
-                try { ActiveTab.QueryCts?.Cancel(); } catch { }
-            });
+            ActiveTab.RequestCancel();
         }
     }
 
