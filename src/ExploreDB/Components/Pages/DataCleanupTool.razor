@@ -331,18 +331,66 @@
                                 <div class="p-3 rounded border text-center" style="background-color: var(--app-surface-secondary); border-color: var(--app-border) !important;">
                                     <span class="text-muted small d-block mb-1 fw-bold text-uppercase" style="font-size: 0.68rem; letter-spacing: 0.5px;">Cycles</span>
                                     <span class="badge @(_plan.HasCycles ? "bg-warning-subtle text-warning" : "bg-success-subtle text-success") fw-bold" style="font-size: 0.72rem;">
-                                        @(_plan.HasCycles ? "Detected" : "Clean")
+                                        @(_plan.HasCycles ? (_plan.CycleLoops.Count > 0 ? $"{_plan.CycleLoops.Count} {(_plan.CycleLoops.Count == 1 ? "Loop" : "Loops")}" : "Detected") : "Clean")
                                     </span>
                                 </div>
                             </div>
                         </div>
 
-                        @if (_plan.HasCycles)
+                        @foreach (var notice in _plan.Notices)
                         {
-                            <div class="alert alert-warning py-2 px-3 small d-flex align-items-start gap-2 mb-3 shadow-sm" role="alert">
-                                <i class="bi bi-exclamation-triangle-fill fs-5 text-warning flex-shrink-0" style="margin-top: 2px;"></i>
-                                <div>
-                                    <strong>Circular Foreign Key Loop Detected:</strong> One or more tables reference each other circularly (@string.Join(", ", _plan.CycleTables)). The script will automatically disable constraints to guarantee successful execution.
+                            var isWarning = string.Equals(notice.Severity, "warning", StringComparison.OrdinalIgnoreCase);
+                            bool isCycleNotice = string.Equals(notice.Title, "Circular Foreign Key Loop Detected", StringComparison.OrdinalIgnoreCase);
+
+                            <div class="alert @(isWarning ? "alert-warning" : "alert-info") py-2 px-3 small d-flex align-items-start gap-2 mb-3 shadow-sm" role="alert">
+                                <i class="bi @(isWarning ? "bi-exclamation-triangle-fill text-warning" : "bi-info-circle-fill text-info") fs-5 flex-shrink-0" style="margin-top: 2px;"></i>
+                                <div class="flex-grow-1" style="min-width: 0;">
+                                    <div>
+                                        <strong>@notice.Title:</strong> @notice.Message
+                                    </div>
+                                    @if (isCycleNotice && _plan.CycleLoops.Count > 0)
+                                    {
+                                        <div class="d-flex flex-wrap gap-2 mt-2">
+                                            @foreach (var loop in _plan.CycleLoops)
+                                            {
+                                                <span class="badge d-inline-flex align-items-center gap-1 px-2 py-1 font-monospace fw-semibold text-wrap"
+                                                      style="background-color: var(--app-surface-secondary); color: var(--app-text); border: 1px solid var(--app-border); font-size: 0.78rem;">
+                                                    @if (loop.IsMutual && loop.Tables.Count == 2)
+                                                    {
+                                                        var t0 = SplitDisplayName(loop.Tables[0]);
+                                                        var t1 = SplitDisplayName(loop.Tables[1]);
+                                                        <span><span class="text-muted fw-normal">@t0.Schema</span>@t0.Name</span>
+                                                        <i class="bi bi-arrow-left-right text-warning mx-1"></i>
+                                                        <span><span class="text-muted fw-normal">@t1.Schema</span>@t1.Name</span>
+                                                    }
+                                                    else if (loop.Tables.Count > 0)
+                                                    {
+                                                        @for (int idx = 0; idx < loop.Tables.Count; idx++)
+                                                        {
+                                                            var ti = SplitDisplayName(loop.Tables[idx]);
+                                                            <span><span class="text-muted fw-normal">@ti.Schema</span>@ti.Name</span>
+                                                            <i class="bi bi-arrow-right text-warning mx-1"></i>
+                                                        }
+                                                        var first = SplitDisplayName(loop.Tables[0]);
+                                                        <span><span class="text-muted fw-normal">@first.Schema</span>@first.Name</span>
+                                                    }
+                                                </span>
+                                            }
+                                        </div>
+                                    }
+                                    else if (notice.Items.Count > 0)
+                                    {
+                                        <div class="d-flex flex-wrap gap-2 mt-2">
+                                            @foreach (var item in notice.Items)
+                                            {
+                                                var parts = SplitDisplayName(item);
+                                                <span class="badge px-2 py-1 font-monospace fw-semibold"
+                                                      style="background-color: var(--app-surface-secondary); color: var(--app-text); border: 1px solid var(--app-border); font-size: 0.76rem;">
+                                                    <span class="text-muted fw-normal">@parts.Schema</span>@parts.Name
+                                                </span>
+                                            }
+                                        </div>
+                                    }
                                 </div>
                             </div>
                         }
@@ -373,9 +421,27 @@
                                         <tr>
                                             <td class="text-center fw-bold text-muted" style="font-size: 0.82rem;">@step.StepNumber</td>
                                             <td>
-                                                <span class="font-monospace fw-bold" style="color: var(--app-text);">
-                                                    <span class="text-muted fw-normal">@step.Schema.</span>@step.TableName
-                                                </span>
+                                                <div class="d-flex align-items-center flex-wrap gap-2">
+                                                    <span class="font-monospace fw-bold" style="color: var(--app-text);">
+                                                        <span class="text-muted fw-normal">@step.Schema.</span>@step.TableName
+                                                    </span>
+                                                    @if (step.IsInCycle)
+                                                    {
+                                                        <span class="badge bg-warning-subtle text-warning border border-warning-subtle"
+                                                              style="font-size: 0.65rem; padding: 2px 6px; font-weight: 600;"
+                                                              title="@step.CycleLoopSummary">
+                                                            Circular FK
+                                                        </span>
+                                                    }
+                                                    @if (step.HasSelfReference)
+                                                    {
+                                                        <span class="badge bg-info-subtle text-info border border-info-subtle"
+                                                              style="font-size: 0.65rem; padding: 2px 6px; font-weight: 600;"
+                                                              title="Self-referencing foreign key">
+                                                            Self-Ref
+                                                        </span>
+                                                    }
+                                                </div>
                                             </td>
                                             <td class="text-muted small" style="line-height: 1.4;">
                                                 @step.Explanation
@@ -869,6 +935,17 @@
         {
             Console.WriteLine($"Error exporting HTML: {ex.Message}");
         }
+    }
+
+    private static (string Schema, string Name) SplitDisplayName(string fullName)
+    {
+        var clean = fullName.Replace("[", "").Replace("]", "").Trim();
+        var dot = clean.LastIndexOf('.');
+        if (dot >= 0 && dot < clean.Length - 1)
+        {
+            return (clean.Substring(0, dot + 1), clean.Substring(dot + 1));
+        }
+        return (string.Empty, clean);
     }
 
     private void SaveSession()

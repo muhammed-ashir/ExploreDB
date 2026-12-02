@@ -120,18 +120,18 @@
 
                         <hr style="border-color: var(--app-border);" />
 
-                        <div class="mb-4">
-                            <div class="d-flex align-items-center justify-content-between">
-                                <div>
-                                    <label class="form-check-label fw-bold d-block mb-1" for="formattingStyleSelect">SQL Formatting Style</label>
-                                    <span class="text-muted small d-block">Choose formatting style when formatting SQL queries (Ctrl+K, Ctrl+D or Format SQL).</span>
+                                <div class="mb-4">
+                                    <div class="d-flex align-items-center justify-content-between">
+                                        <div>
+                                            <label class="form-check-label fw-bold d-block mb-1" for="formattingStyleSelect">SQL Formatting Style</label>
+                                            <span class="text-muted small d-block">Choose Redgate-aligned style when formatting SQL queries (Ctrl+K, Ctrl+D / Ctrl+K, Ctrl+Y or Format SQL).</span>
+                                        </div>
+                                        <select id="formattingStyleSelect" class="form-select form-select-sm w-auto cursor-pointer" style="min-width: 190px; background-color: var(--app-surface-secondary); color: var(--app-text); border-color: var(--app-border);" value="@UserSettingsService.Settings.FormattingStyle" @onchange="OnFormattingStyleChanged">
+                                            <option value="Default">Default (Redgate)</option>
+                                            <option value="Collapsed">Collapsed (Redgate)</option>
+                                        </select>
+                                    </div>
                                 </div>
-                                <select id="formattingStyleSelect" class="form-select form-select-sm w-auto cursor-pointer" style="min-width: 190px; background-color: var(--app-surface-secondary); color: var(--app-text); border-color: var(--app-border);" value="@UserSettingsService.Settings.FormattingStyle" @onchange="OnFormattingStyleChanged">
-                                    <option value="Default">Default (Expanded)</option>
-                                    <option value="Collapsed">Collapsed (Single-Line)</option>
-                                </select>
-                            </div>
-                        </div>
                         <div style="display:none;">
                         </div>
 
@@ -1224,28 +1224,24 @@
         var custAlias = GetCustomerAliasPreview();
         var ordAlias = GetOrderAliasPreview();
         var inClause = GetInClausePreview();
+        var joinCond = GetJoinConditionPreview();
 
         if (UserSettingsService.Settings.FormattingStyle == "Collapsed")
         {
-            var joinCond = UserSettingsService.Settings.AutoGenerateAliases
-                ? "O.CustomerId=C.Id"
-                : "[dbo].[Orders].CustomerId=[dbo].[Customers].Id";
-
             return (MarkupString)$@"<span class=""keyword"">SELECT</span> o.OrderID, o.OrderDate, c.CustomerName
-<span class=""keyword"">FROM</span> [dbo].[Customers]{custAlias.Value} <span class=""keyword"">WITH</span>(NOLOCK)
-     <span class=""keyword"">INNER JOIN</span> [dbo].[Orders]{ordAlias.Value} <span class=""keyword"">WITH</span>(NOLOCK) <span class=""keyword"">ON</span> {joinCond}
-<span class=""keyword"">WHERE</span> o.OrderDate>='2025-01-01' <span class=""keyword"">AND</span> [StatusID] {inClause.Value}";
+<span class=""keyword"">FROM</span> [dbo].[Customers]{custAlias.Value} <span class=""keyword"">WITH</span> (NOLOCK)
+<span class=""keyword"">INNER JOIN</span> [dbo].[Orders]{ordAlias.Value} <span class=""keyword"">WITH</span> (NOLOCK) <span class=""keyword"">ON</span> {joinCond}
+<span class=""keyword"">WHERE</span> o.OrderDate >= '2025-01-01' <span class=""keyword"">AND</span> [StatusID] {inClause.Value}";
         }
         else
         {
-            var joinCond = GetJoinConditionPreview();
-
-            return (MarkupString)$@"<span class=""keyword"">SELECT</span> o.OrderID,
-       o.OrderDate,
-       c.CustomerName
+            return (MarkupString)$@"<span class=""keyword"">SELECT</span>
+    o.OrderID,
+    o.OrderDate,
+    c.CustomerName
 <span class=""keyword"">FROM</span> [dbo].[Customers]{custAlias.Value} <span class=""keyword"">WITH</span> (NOLOCK)
-    <span class=""keyword"">INNER JOIN</span> [dbo].[Orders]{ordAlias.Value} <span class=""keyword"">WITH</span> (NOLOCK)
-        <span class=""keyword"">ON</span> {joinCond}
+<span class=""keyword"">INNER JOIN</span> [dbo].[Orders]{ordAlias.Value} <span class=""keyword"">WITH</span> (NOLOCK)
+    <span class=""keyword"">ON</span> {joinCond}
 <span class=""keyword"">WHERE</span> o.OrderDate >= '2025-01-01'
       <span class=""keyword"">AND</span> [StatusID] {inClause.Value}";
         }
@@ -1253,9 +1249,11 @@
 
     private MarkupString GetInClausePreview()
     {
-        return UserSettingsService.Settings.KeepInClauseOnSingleLine
-            ? (MarkupString)@"<span class=""keyword"">IN</span> (1, 2, 3, 4, 5)"
-            : (MarkupString)"<span class=\"keyword\">IN</span> (\n    1,\n    2,\n    3,\n    4,\n    5\n  )";
+        if (UserSettingsService.Settings.FormattingStyle == "Collapsed" || UserSettingsService.Settings.KeepInClauseOnSingleLine)
+        {
+            return (MarkupString)@"<span class=""keyword"">IN</span> (1, 2, 3, 4, 5)";
+        }
+        return (MarkupString)"<span class=\"keyword\">IN</span> (\n          1,\n          2,\n          3,\n          4,\n          5\n      )";
     }
 
     private bool IsLicensed => !string.IsNullOrWhiteSpace(UserSettingsService.Settings.LicenseKey);

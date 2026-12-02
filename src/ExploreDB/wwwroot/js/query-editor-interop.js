@@ -90,91 +90,845 @@ window.formatSql = (code) => {
     return window.formatSqlDefault(code);
 };
 
-window.formatSqlDefault = (code) => {
-    if (!window.sqlFormatter) {
-        throw new Error("SQL Formatter is not loaded correctly.");
-    }
-    if (!code || !code.trim()) return code;
+(function initRedgateSqlFormatters() {
+    var tableHintKeywords = new Set([
+        'NOLOCK', 'READUNCOMMITTED', 'UPDLOCK', 'REPEATABLEREAD', 'SERIALIZABLE',
+        'READCOMMITTED', 'READCOMMITTEDLOCK', 'TABLOCK', 'TABLOCKX', 'PAGLOCK',
+        'ROWLOCK', 'NOWAIT', 'HOLDLOCK', 'XLOCK', 'NOEXPAND', 'FORCESEEK',
+        'FORCESCAN', 'FASTFIRSTROW', 'INDEX', 'READPAST', 'SNAPSHOT',
+        'KEEPIDENTITY', 'KEEPDEFAULTS', 'IGNORE_CONSTRAINTS', 'IGNORE_TRIGGERS',
+        'SPATIAL_WINDOW_MAX_CELLS'
+    ]);
 
-    var wrapInClauses = function (linesToWrap) {
+    function getKeepInInlineSetting() {
+        var keepInInline = true;
+        if (window.userSettings) {
+            if (window.userSettings.keepInClauseOnSingleLine !== undefined) {
+                keepInInline = !!window.userSettings.keepInClauseOnSingleLine;
+            } else if (window.userSettings.KeepInClauseOnSingleLine !== undefined) {
+                keepInInline = !!window.userSettings.KeepInClauseOnSingleLine;
+            }
+        }
+        return keepInInline;
+    }
+
+    function normalizeHintInner(innerText) {
+        var parts = [];
+        var current = '';
+        var depth = 0;
+        var inSingle = false;
+        var inBracket = false;
+        for (var i = 0; i < innerText.length; i++) {
+            var ch = innerText[i];
+            if (inSingle) {
+                current += ch;
+                if (ch === "'") {
+                    if (innerText[i + 1] === "'") { current += "'"; i++; }
+                    else inSingle = false;
+                }
+                continue;
+            }
+            if (inBracket) {
+                current += ch;
+                if (ch === ']') inBracket = false;
+                continue;
+            }
+            if (ch === "'") { inSingle = true; current += ch; continue; }
+            if (ch === '[') { inBracket = true; current += ch; continue; }
+            if (ch === '(') { depth++; current += ch; continue; }
+            if (ch === ')') { depth--; current += ch; continue; }
+            if (ch === ',' && depth === 0) {
+                var trimmed = current.trim();
+                if (trimmed) parts.push(trimmed);
+                current = '';
+                continue;
+            }
+            current += ch;
+        }
+        if (current.trim()) parts.push(current.trim());
+
+        var formattedParts = parts.map(function (p) {
+            var clean = p.replace(/\s+/g, ' ').replace(/\(\s+/g, '(').replace(/\s+\)/g, ')');
+            var firstWord = clean.match(/^([a-zA-Z_]+)/);
+            if (firstWord && tableHintKeywords.has(firstWord[1].toUpperCase())) {
+                clean = firstWord[1].toUpperCase() + clean.slice(firstWord[1].length);
+            }
+            return clean;
+        });
+
+        return 'WITH (' + formattedParts.join(', ') + ')';
+    }
+
+    function maskTableHints(sql) {
+        var hints = [];
+        var out = [];
+        var len = sql.length;
+        var inSingle = false;
+        var inLineCmt = false;
+        var inBlockCmt = 0;
+        var inBracket = false;
+        var inDouble = false;
+
+        for (var i = 0; i < len; i++) {
+            var ch = sql[i];
+            var next = i + 1 < len ? sql[i + 1] : '';
+
+            if (inLineCmt) {
+                out.push(ch);
+                if (ch === '\n') inLineCmt = false;
+                continue;
+            }
+            if (inBlockCmt > 0) {
+                out.push(ch);
+                if (ch === '/' && next === '*') { out.push(next); blockCmtInc(); continue; }
+                if (ch === '*' && next === '/') { out.push(next); inBlockCmt--; i++; continue; }
+                continue;
+            }
+            if (inSingle) {
+                out.push(ch);
+                if (ch === "'") {
+                    if (next === "'") { out.push(next); i++; }
+                    else inSingle = false;
+                }
+                continue;
+            }
+            if (inBracket) {
+                out.push(ch);
+                if (ch === ']') {
+                    if (next === ']') { out.push(next); i++; }
+                    else inBracket = false;
+                }
+                continue;
+            }
+            if (inDouble) {
+                out.push(ch);
+                if (ch === '"') {
+                    if (next === '"') { out.push(next); i++; }
+                    else inDouble = false;
+                }
+                continue;
+            }
+
+            function blockCmtInc() {
+                inBlockCmt++;
+                i++;
+            }
+
+            if (ch === '-' && next === '-') { inLineCmt = true; out.push(ch, next); i++; continue; }
+            if (ch === '/' && next === '*') { inBlockCmt = 1; out.push(ch, next); i++; continue; }
+            if (ch === "'") { inSingle = true; out.push(ch); continue; }
+            if (ch === '[') { inBracket = true; out.push(ch); continue; }
+            if (ch === '"') { inDouble = true; out.push(ch); continue; }
+
+            if ((ch === 'W' || ch === 'w') && (i === 0 || !/[a-zA-Z0-9_@#$\]]/.test(sql[i - 1]))) {
+                var slice = sql.slice(i);
+                var wm = slice.match(/^WITH\s*\(\s*([a-zA-Z_]+)/i);
+                if (wm && tableHintKeywords.has(wm[1].toUpperCase())) {
+                    var openParenRel = slice.indexOf('(');
+                    var scanIdx = i + openParenRel;
+                    var depth = 0;
+                    var endIdx = -1;
+                    var hInSingle = false;
+                    var hInBracket = false;
+                    for (var j = scanIdx; j < len; j++) {
+                        var hc = sql[j];
+                        if (hInSingle) {
+                            if (hc === "'") {
+                                if (sql[j + 1] === "'") j++;
+                                else hInSingle = false;
+                            }
+                            continue;
+                        }
+                        if (hInBracket) {
+                            if (hc === ']') hInBracket = false;
+                            continue;
+                        }
+                        if (hc === "'") { hInSingle = true; continue; }
+                        if (hc === '[') { hInBracket = true; continue; }
+                        if (hc === '(') depth++;
+                        else if (hc === ')') {
+                            depth--;
+                            if (depth === 0) { endIdx = j; break; }
+                        }
+                    }
+                    if (endIdx > scanIdx) {
+                        var inner = sql.slice(scanIdx + 1, endIdx);
+                        hints.push(normalizeHintInner(inner));
+                        out.push('__TBLHINT_' + (hints.length - 1) + '__');
+                        i = endIdx;
+                        continue;
+                    }
+                }
+            }
+
+            out.push(ch);
+        }
+
+        return { code: out.join(''), hints: hints };
+    }
+
+    function tokenizeSqlForMasking(sql) {
+        var tokens = [];
+        var len = sql.length;
+        var i = 0;
+
+        while (i < len) {
+            var ch = sql.charAt(i);
+
+            if (/\s/.test(ch)) {
+                var wsStart = i;
+                while (i < len && /\s/.test(sql.charAt(i))) i++;
+                tokens.push({ type: 'ws', text: sql.slice(wsStart, i) });
+                continue;
+            }
+
+            if (ch === '-' && i + 1 < len && sql.charAt(i + 1) === '-') {
+                var lcStart = i;
+                i += 2;
+                while (i < len && sql.charAt(i) !== '\r' && sql.charAt(i) !== '\n') i++;
+                tokens.push({ type: 'comment', text: sql.slice(lcStart, i) });
+                continue;
+            }
+
+            if (ch === '/' && i + 1 < len && sql.charAt(i + 1) === '*') {
+                var bcStart = i;
+                var depth = 1;
+                i += 2;
+                while (i < len && depth > 0) {
+                    if (sql.charAt(i) === '/' && i + 1 < len && sql.charAt(i + 1) === '*') {
+                        depth++;
+                        i += 2;
+                    } else if (sql.charAt(i) === '*' && i + 1 < len && sql.charAt(i + 1) === '/') {
+                        depth--;
+                        i += 2;
+                    } else {
+                        i++;
+                    }
+                }
+                tokens.push({ type: 'comment', text: sql.slice(bcStart, i) });
+                continue;
+            }
+
+            if (ch === "'" || ((ch === 'N' || ch === 'n') && i + 1 < len && sql.charAt(i + 1) === "'")) {
+                var strStart = i;
+                if (ch !== "'") i++;
+                i++;
+                while (i < len) {
+                    if (sql.charAt(i) === "'") {
+                        if (i + 1 < len && sql.charAt(i + 1) === "'") {
+                            i += 2;
+                            continue;
+                        }
+                        i++;
+                        break;
+                    }
+                    i++;
+                }
+                tokens.push({ type: 'string', text: sql.slice(strStart, i) });
+                continue;
+            }
+
+            if (ch === '[') {
+                var brStart = i;
+                i++;
+                while (i < len) {
+                    if (sql.charAt(i) === ']') {
+                        if (i + 1 < len && sql.charAt(i + 1) === ']') {
+                            i += 2;
+                            continue;
+                        }
+                        i++;
+                        break;
+                    }
+                    i++;
+                }
+                tokens.push({ type: 'quoted', text: sql.slice(brStart, i) });
+                continue;
+            }
+
+            if (ch === '"') {
+                var dqStart = i;
+                i++;
+                while (i < len) {
+                    if (sql.charAt(i) === '"') {
+                        if (i + 1 < len && sql.charAt(i + 1) === '"') {
+                            i += 2;
+                            continue;
+                        }
+                        i++;
+                        break;
+                    }
+                    i++;
+                }
+                tokens.push({ type: 'quoted', text: sql.slice(dqStart, i) });
+                continue;
+            }
+
+            if ((ch === '@' || ch === '#') && i + 1 < len && /[A-Za-z0-9_@#$_]/.test(sql.charAt(i + 1))) {
+                var varStart = i;
+                i++;
+                while (i < len && /[A-Za-z0-9_@#$_]/.test(sql.charAt(i))) i++;
+                tokens.push({ type: 'var', text: sql.slice(varStart, i) });
+                continue;
+            }
+
+            if (/[0-9]/.test(ch)) {
+                var numStart = i;
+                if (ch === '0' && i + 1 < len && (sql.charAt(i + 1) === 'x' || sql.charAt(i + 1) === 'X')) {
+                    i += 2;
+                    while (i < len && /[0-9A-Fa-f]/.test(sql.charAt(i))) i++;
+                } else {
+                    while (i < len && /[0-9]/.test(sql.charAt(i))) i++;
+                    if (i < len && sql.charAt(i) === '.' && i + 1 < len && /[0-9]/.test(sql.charAt(i + 1))) {
+                        i++;
+                        while (i < len && /[0-9]/.test(sql.charAt(i))) i++;
+                    }
+                }
+                tokens.push({ type: 'number', text: sql.slice(numStart, i) });
+                continue;
+            }
+
+            if (/[A-Za-z_]/.test(ch)) {
+                var wStart = i;
+                i++;
+                while (i < len && /[A-Za-z0-9_$#]/.test(sql.charAt(i))) i++;
+                tokens.push({ type: 'word', text: sql.slice(wStart, i) });
+                continue;
+            }
+
+            var two = i + 1 < len ? sql.slice(i, i + 2) : '';
+            if (two === '::' || two === '<>' || two === '!=' || two === '<=' || two === '>=' ||
+                two === '+=' || two === '-=' || two === '*=' || two === '/=' || two === '%=') {
+                tokens.push({ type: 'punct', text: two });
+                i += 2;
+                continue;
+            }
+
+            tokens.push({ type: 'punct', text: ch });
+            i++;
+        }
+
+        return tokens;
+    }
+
+    function maskContextualIdentifiers(sql) {
+        if (!sql) return { code: sql, ids: [], prefix: '__XID_' };
+
+        var prefix = '__XID_';
+        while (sql.indexOf(prefix) !== -1) {
+            prefix = '_X' + prefix;
+        }
+
+        var tokens = tokenizeSqlForMasking(sql);
+        var sigIndices = [];
+        for (var t = 0; t < tokens.length; t++) {
+            if (tokens[t].type !== 'ws' && tokens[t].type !== 'comment') {
+                sigIndices.push(t);
+            }
+        }
+
+        var ddlObjectWords = {
+            ROLE: true, TYPE: true, USER: true, SCHEMA: true, LANGUAGE: true,
+            RULE: true, TRIGGER: true, INDEX: true, SEQUENCE: true, SYNONYM: true,
+            TABLE: true, FUNCTION: true, PROCEDURE: true, ROUTE: true, SERVICE: true,
+            QUEUE: true, LOGIN: true, CREDENTIAL: true, CERTIFICATE: true,
+            CONTRACT: true, SIGNATURE: true, DATABASE: true, AGGREGATE: true,
+            AUTHORIZATION: true
+        };
+        var ddlModifiers = {
+            UNIQUE: true, CLUSTERED: true, NONCLUSTERED: true, XML: true,
+            COLUMNSTORE: true, SPATIAL: true, FULLTEXT: true, PRIMARY: true,
+            SECONDARY: true, SELECTIVE: true, APPLICATION: true, SERVER: true,
+            DATABASE: true, EXTERNAL: true, GLOBAL: true, LOCAL: true,
+            TEMPORARY: true, TEMP: true, PARTITION: true, MASTER: true,
+            SYMMETRIC: true, ASYMMETRIC: true, MESSAGE: true, EVENT: true,
+            AUDIT: true, RESOURCE: true, REMOTE: true, BROKER: true,
+            COUNTER: true, DDL: true, LOGON: true, WORKLOAD: true,
+            AVAILABILITY: true, CRYPTOGRAPHIC: true, SEARCH: true
+        };
+        var ddlStarterWords = {
+            CREATE: true, ALTER: true, DROP: true, ENABLE: true,
+            DISABLE: true, TRUNCATE: true, BACKUP: true, RESTORE: true
+        };
+        var setSessionOptions = {
+            ROWCOUNT: true, NOCOUNT: true, CONTEXT_INFO: true, OFFSETS: true, TEXTSIZE: true
+        };
+        var specialAmbiguousWords = {
+            SEND: true, REVERT: true, ADD: true, OPTION: true, OFFSET: true,
+            WINDOW: true, VALUES: true, SET: true, COLLATE: true
+        };
+        var dotMaskableWords = {
+            SELECT: true, FROM: true, WHERE: true, GROUP: true, ORDER: true,
+            HAVING: true, JOIN: true, INNER: true, LEFT: true, RIGHT: true,
+            FULL: true, CROSS: true, ON: true, UNION: true, EXCEPT: true,
+            INTERSECT: true, UPDATE: true, DELETE: true, INSERT: true, INTO: true,
+            CREATE: true, ALTER: true, DROP: true, MERGE: true, TRUNCATE: true,
+            EXEC: true, EXECUTE: true, GRANT: true, REVOKE: true, DENY: true, WITH: true
+        };
+        var exprPrevWords = {
+            ',': true, '.': true, '(': true, '=': true, '<>': true, '!=': true,
+            '<': true, '>': true, '<=': true, '>=': true, '+': true, '-': true,
+            '*': true, '/': true, '%': true,
+            SELECT: true, DISTINCT: true, WHERE: true, AND: true, OR: true,
+            NOT: true, ON: true, HAVING: true, IN: true, LIKE: true, BETWEEN: true,
+            IS: true, AS: true, CASE: true, WHEN: true, THEN: true, ELSE: true, BY: true
+        };
+        var nonCollationNextWords = {
+            FROM: true, WHERE: true, AND: true, OR: true, GROUP: true, ORDER: true,
+            HAVING: true, JOIN: true, INNER: true, LEFT: true, RIGHT: true, FULL: true,
+            CROSS: true, ON: true, UNION: true, EXCEPT: true, INTERSECT: true,
+            AS: true, ASC: true, DESC: true, INTO: true, VALUES: true, SET: true,
+            NULL: true, NOT: true, IS: true, IN: true, LIKE: true, BETWEEN: true,
+            END: true, THEN: true, ELSE: true, WHEN: true
+        };
+        var bodyStartersInIf = {
+            CREATE: true, ALTER: true, DROP: true, TRUNCATE: true, SELECT: true,
+            INSERT: true, UPDATE: true, DELETE: true, MERGE: true, EXEC: true,
+            EXECUTE: true, GRANT: true, REVOKE: true, DENY: true, BEGIN: true,
+            RETURN: true, THROW: true, RAISERROR: true, PRINT: true, BREAK: true,
+            CONTINUE: true, DECLARE: true, WAITFOR: true
+        };
+
+        function sigTok(idx) {
+            return (idx >= 0 && idx < sigIndices.length) ? tokens[sigIndices[idx]] : null;
+        }
+        function sigUp(idx) {
+            var tk = sigTok(idx);
+            if (!tk) return '';
+            return tk.type === 'word' ? tk.text.toUpperCase() : tk.text;
+        }
+        function sigType(idx) {
+            var tk = sigTok(idx);
+            return tk ? tk.type : '';
+        }
+        function isExprPrev(pUp) {
+            return !!exprPrevWords[pUp];
+        }
+        function looksLikeOffsetRows(sigIdx) {
+            var depth = 0;
+            var limit = Math.min(sigIndices.length, sigIdx + 20);
+            for (var k = sigIdx + 1; k < limit; k++) {
+                var kt = tokens[sigIndices[k]];
+                var ku = kt.type === 'word' ? kt.text.toUpperCase() : kt.text;
+                if (kt.type === 'punct') {
+                    if (ku === '(') { depth++; continue; }
+                    if (ku === ')') {
+                        if (depth === 0) return false;
+                        depth--;
+                        continue;
+                    }
+                    if (depth === 0 && (ku === ';' || ku === ',' || ku === '=' || ku === '<>' || ku === '!=' || ku === '<' || ku === '>' || ku === '<=' || ku === '>=')) {
+                        return false;
+                    }
+                }
+                if (depth === 0 && kt.type === 'word') {
+                    if (ku === 'ROW' || ku === 'ROWS') return k > sigIdx + 1;
+                    if (ku === 'FROM' || ku === 'WHERE' || ku === 'AND' || ku === 'OR' ||
+                        ku === 'GROUP' || ku === 'ORDER' || ku === 'HAVING' ||
+                        ku === 'ASC' || ku === 'DESC' || ku === 'UNION' ||
+                        ku === 'EXCEPT' || ku === 'INTERSECT' || ku === 'INTO' ||
+                        ku === 'SET' || ku === 'VALUES') {
+                        return false;
+                    }
+                }
+            }
+            return false;
+        }
+
+        var ids = [];
+        var scopeStack = [];
+        var state = {
+            stmtHead: '',
+            expectStmtHead: true,
+            inDdlHeader: false,
+            caseDepth: 0
+        };
+        var lastTokenWasStmtSet = false;
+
+        for (var s = 0; s < sigIndices.length; s++) {
+            var tok = tokens[sigIndices[s]];
+
+            if (tok.type === 'punct') {
+                lastTokenWasStmtSet = false;
+                if (tok.text === '(') {
+                    scopeStack.push({
+                        stmtHead: state.stmtHead,
+                        expectStmtHead: state.expectStmtHead,
+                        inDdlHeader: state.inDdlHeader,
+                        caseDepth: state.caseDepth
+                    });
+                    state = { stmtHead: '', expectStmtHead: true, inDdlHeader: false, caseDepth: 0 };
+                } else if (tok.text === ')') {
+                    if (scopeStack.length > 0) {
+                        state = scopeStack.pop();
+                    }
+                } else if (tok.text === ';') {
+                    state.stmtHead = '';
+                    state.expectStmtHead = true;
+                    state.inDdlHeader = false;
+                }
+                continue;
+            }
+
+            if (tok.type !== 'word') {
+                lastTokenWasStmtSet = false;
+                state.inDdlHeader = false;
+                state.expectStmtHead = false;
+                continue;
+            }
+
+            var up = tok.text.toUpperCase();
+            var prevUp = sigUp(s - 1);
+            var prevType = sigType(s - 1);
+            var prev2Up = sigUp(s - 2);
+            var nextUp = sigUp(s + 1);
+            var nextType = sigType(s + 1);
+            var next2Up = sigUp(s + 2);
+            var next3Up = sigUp(s + 3);
+            var isStmtStart = state.expectStmtHead;
+            var isAfterDot = (prevType === 'punct' && prevUp === '.');
+
+            var shouldMask = false;
+            var maskAsUpper = false;
+            var isRealDdlHit = false;
+            var isStmtLevelSet = false;
+
+            if (isAfterDot) {
+                if (ddlObjectWords[up] || setSessionOptions[up] || specialAmbiguousWords[up] || dotMaskableWords[up]) {
+                    shouldMask = true;
+                }
+            } else if (ddlObjectWords[up]) {
+                var isRealDdlWord =
+                    !!ddlStarterWords[prevUp] ||
+                    state.inDdlHeader ||
+                    (nextType === 'punct' && nextUp === '::') ||
+                    (up === 'TABLE' && (prevUp === 'RETURNS' || (prevUp === 'AS' && nextUp === '(') || (prevType === 'var' && nextUp === '('))) ||
+                    (up === 'USER' && prevUp === 'AS' && (prev2Up === 'EXECUTE' || prev2Up === 'EXEC')) ||
+                    (up === 'LANGUAGE' && prevUp === 'SET' && lastTokenWasStmtSet) ||
+                    (up === 'DATABASE' && (state.stmtHead === 'CREATE' || state.stmtHead === 'ALTER') && prevUp === 'ON' && (nextUp === 'FOR' || nextUp === 'AFTER' || nextUp === 'INSTEAD' || nextUp === 'WITH')) ||
+                    (up === 'AUTHORIZATION' && (state.stmtHead === 'CREATE' || state.stmtHead === 'ALTER') && scopeStack.length === 0 && nextUp !== '=' && prevUp !== ',') ||
+                    (up === 'SIGNATURE' && (prevUp === 'ADD' || prevUp === 'DROP' || prevUp === 'COUNTER')) ||
+                    (up === 'CERTIFICATE' && prevUp === 'BY' && prev2Up !== 'GROUP' && prev2Up !== 'ORDER' && nextType === 'word' && nextUp !== 'ASC' && nextUp !== 'DESC' && nextUp !== 'FROM' && nextUp !== 'WHERE' && nextUp !== 'AND' && nextUp !== 'OR' && nextUp !== 'GROUP' && nextUp !== 'ORDER' && nextUp !== 'HAVING') ||
+                    (up === 'SERVICE' && prevUp === 'TO' && nextType === 'string') ||
+                    (up === 'INDEX' && prevUp === ',' && scopeStack.length > 0 && scopeStack[scopeStack.length - 1].stmtHead === 'CREATE' && nextType === 'word' && (next2Up === '(' || next2Up === 'CLUSTERED' || next2Up === 'NONCLUSTERED'));
+
+                isRealDdlHit = isRealDdlWord;
+                if (!isRealDdlWord) {
+                    shouldMask = true;
+                } else if (up !== 'PROCEDURE' && !(up === 'TABLE' && (ddlStarterWords[prevUp] || state.inDdlHeader))) {
+                    shouldMask = true;
+                    maskAsUpper = true;
+                }
+            } else if (setSessionOptions[up]) {
+                if (lastTokenWasStmtSet && nextUp !== '=') {
+                    shouldMask = true;
+                    maskAsUpper = true;
+                } else {
+                    shouldMask = true;
+                }
+            } else if (up === 'SET') {
+                var isDmlSet = (state.stmtHead === 'UPDATE' || state.stmtHead === 'MERGE') &&
+                    prevUp !== 'SET' && !isExprPrev(prevUp) &&
+                    nextUp !== '=' && nextUp !== ',' && nextUp !== 'FROM' && nextUp !== ')' && nextUp !== '';
+                var isTopStmtSet = isStmtStart &&
+                    nextUp !== '=' && nextUp !== ',' && nextUp !== 'FROM' && nextUp !== ')' && nextUp !== '';
+                var isCondStmtSet = (state.stmtHead === 'IF' || state.stmtHead === 'WHILE') &&
+                    state.caseDepth === 0 && !isExprPrev(prevUp) &&
+                    (nextType === 'var' || (nextType === 'word' && next2Up !== '=' && next2Up !== ',' && next2Up !== 'FROM' && next2Up !== 'AND' && next2Up !== 'OR' && next2Up !== ')' && next2Up !== ''));
+
+                if (isTopStmtSet || isCondStmtSet) {
+                    isStmtLevelSet = true;
+                } else if (!isDmlSet) {
+                    shouldMask = true;
+                }
+            } else if (up === 'VALUES') {
+                if (nextUp !== '(') {
+                    shouldMask = true;
+                }
+            } else if (up === 'ADD') {
+                var isRealAdd = !isExprPrev(prevUp) &&
+                    nextUp !== '=' && nextUp !== ',' && nextUp !== 'FROM' &&
+                    (state.stmtHead === 'ALTER' || (isStmtStart && (nextUp === 'SIGNATURE' || (nextUp === 'COUNTER' && next2Up === 'SIGNATURE'))));
+                if (!isRealAdd) {
+                    shouldMask = true;
+                }
+            } else if (up === 'OPTION') {
+                var isRealOption = (nextUp === '(' && !isExprPrev(prevUp)) || prevUp === 'GRANT';
+                if (!isRealOption) {
+                    shouldMask = true;
+                }
+            } else if (up === 'OFFSET') {
+                if (isExprPrev(prevUp) || !looksLikeOffsetRows(s)) {
+                    shouldMask = true;
+                }
+            } else if (up === 'WINDOW') {
+                var isRealWindow = !isExprPrev(prevUp) && (nextType === 'word' || nextType === 'quoted') && next2Up === 'AS' && next3Up === '(';
+                if (!isRealWindow) {
+                    shouldMask = true;
+                }
+            } else if (up === 'SEND') {
+                var isRealSend = (isStmtStart || ((state.stmtHead === 'IF' || state.stmtHead === 'WHILE') && state.caseDepth === 0)) &&
+                    nextUp === 'ON' && next2Up === 'CONVERSATION';
+                if (!isRealSend) {
+                    shouldMask = true;
+                }
+            } else if (up === 'REVERT') {
+                var isRealRevert = isStmtStart &&
+                    (nextUp === '' || nextUp === ';' || nextUp === 'END' || nextUp === 'ELSE' || nextUp === 'WITH');
+                if (!isRealRevert) {
+                    shouldMask = true;
+                }
+            } else if (up === 'COLLATE') {
+                var isRealCollate = !isExprPrev(prevUp) && prevUp !== '' && prevUp !== ';' &&
+                    nextType === 'word' && !nonCollationNextWords[nextUp];
+                if (!isRealCollate) {
+                    shouldMask = true;
+                }
+            }
+
+            if (shouldMask) {
+                var maskToken = prefix + ids.length + '__';
+                ids.push(maskAsUpper ? up : tok.text);
+                tok.text = maskToken;
+            }
+
+            lastTokenWasStmtSet = (up === 'SET' && !shouldMask && isStmtLevelSet);
+
+            if (up === 'CASE') {
+                state.caseDepth++;
+            } else if (up === 'END') {
+                if (state.caseDepth > 0) {
+                    state.caseDepth--;
+                } else {
+                    state.stmtHead = '';
+                    state.expectStmtHead = true;
+                    state.inDdlHeader = false;
+                    continue;
+                }
+            }
+
+            if (ddlStarterWords[up] && (isStmtStart || (prevUp === 'OR' && state.stmtHead === 'CREATE') || ((state.stmtHead === 'IF' || state.stmtHead === 'WHILE') && state.caseDepth === 0 && !isExprPrev(prevUp)))) {
+                state.stmtHead = up;
+                state.inDdlHeader = true;
+                state.expectStmtHead = false;
+                continue;
+            }
+
+            if (state.inDdlHeader) {
+                if (ddlObjectWords[up] && isRealDdlHit) {
+                    state.inDdlHeader = false;
+                } else if (!ddlModifiers[up] && !(up === 'OR' && prevUp === 'CREATE')) {
+                    state.inDdlHeader = false;
+                }
+            }
+
+            if (isStmtStart) {
+                if (up === 'BEGIN' && nextUp !== 'TRAN' && nextUp !== 'TRANSACTION' && nextUp !== 'DISTRIBUTED' && nextUp !== 'DIALOG' && nextUp !== 'CONVERSATION' && nextUp !== 'ATOMIC') {
+                    state.stmtHead = 'BEGIN';
+                    state.expectStmtHead = true;
+                } else if ((up === 'TRY' || up === 'CATCH') && prevUp === 'BEGIN') {
+                    state.expectStmtHead = true;
+                } else {
+                    state.stmtHead = up;
+                    state.expectStmtHead = false;
+                }
+            } else if (up === 'ELSE' && state.caseDepth === 0) {
+                state.stmtHead = '';
+                state.expectStmtHead = true;
+                state.inDdlHeader = false;
+            } else if (state.stmtHead === 'WITH' && (up === 'SELECT' || up === 'INSERT' || up === 'UPDATE' || up === 'DELETE' || up === 'MERGE')) {
+                state.stmtHead = up;
+                state.expectStmtHead = false;
+            } else if ((state.stmtHead === 'CREATE' || state.stmtHead === 'ALTER') && up === 'AS' && nextUp !== 'TABLE') {
+                state.stmtHead = '';
+                state.expectStmtHead = true;
+                state.inDdlHeader = false;
+            } else if ((state.stmtHead === 'IF' || state.stmtHead === 'WHILE') && state.caseDepth === 0 && !isExprPrev(prevUp) && (bodyStartersInIf[up] || (up === 'SET' && !shouldMask))) {
+                if (up === 'BEGIN' && nextUp !== 'TRAN' && nextUp !== 'TRANSACTION' && nextUp !== 'DISTRIBUTED' && nextUp !== 'DIALOG' && nextUp !== 'CONVERSATION') {
+                    state.stmtHead = 'BEGIN';
+                    state.expectStmtHead = true;
+                } else {
+                    state.stmtHead = up;
+                    state.expectStmtHead = false;
+                }
+            } else if (up === 'GO' && (prevUp === '' || prevUp === ';')) {
+                state.stmtHead = '';
+                state.expectStmtHead = true;
+            } else {
+                state.expectStmtHead = false;
+            }
+        }
+
+        var outParts = [];
+        for (var o = 0; o < tokens.length; o++) {
+            outParts.push(tokens[o].text);
+        }
+        return { code: outParts.join(''), ids: ids, prefix: prefix };
+    }
+
+    function unmaskContextualIdentifiers(text, maskedIds) {
+        if (!maskedIds || !maskedIds.ids || maskedIds.ids.length === 0 || !text) return text;
+        var rx = new RegExp(maskedIds.prefix + '(\\d+)__', 'g');
+        return text.replace(rx, function (match, idxStr) {
+            var idx = parseInt(idxStr, 10);
+            return (idx >= 0 && idx < maskedIds.ids.length) ? maskedIds.ids[idx] : match;
+        });
+    }
+
+    function unmaskTableHints(text, hints) {
+        if (!hints || hints.length === 0 || !text) return text;
+        for (var h = 0; h < hints.length; h++) {
+            text = text.replace(new RegExp('__TBLHINT_' + h + '__', 'g'), hints[h]);
+        }
+        return text;
+    }
+
+    function splitSqlItemsRespectingParens(text) {
+        var items = [];
+        var current = '';
+        var inQuote = false;
+        var inBracket = false;
+        var parenDepth = 0;
+        for (var idx = 0; idx < text.length; idx++) {
+            var ch = text[idx];
+            if (inQuote) {
+                current += ch;
+                if (ch === "'") {
+                    if (text[idx + 1] === "'") { current += "'"; idx++; }
+                    else inQuote = false;
+                }
+                continue;
+            }
+            if (inBracket) {
+                current += ch;
+                if (ch === ']') inBracket = false;
+                continue;
+            }
+            if (ch === "'") { inQuote = true; current += ch; continue; }
+            if (ch === '[') { inBracket = true; current += ch; continue; }
+            if (ch === '(') { parenDepth++; current += ch; continue; }
+            if (ch === ')') { parenDepth--; current += ch; continue; }
+            if (ch === ',' && parenDepth === 0) {
+                var trimmed = current.trim();
+                if (trimmed) items.push(trimmed);
+                current = '';
+                continue;
+            }
+            current += ch;
+        }
+        var lastTrimmed = current.trim();
+        if (lastTrimmed) items.push(lastTrimmed);
+        return items;
+    }
+
+    function findBalancedInClauseOnLine(line) {
+        var inQuote = false;
+        var inBracket = false;
+        var inLineComment = false;
+        var len = line.length;
+        for (var i = 0; i < len; i++) {
+            var ch = line[i];
+            var next = i + 1 < len ? line[i + 1] : '';
+            if (inLineComment) break;
+            if (inQuote) {
+                if (ch === "'") { if (next === "'") i++; else inQuote = false; }
+                continue;
+            }
+            if (inBracket) {
+                if (ch === ']') inBracket = false;
+                continue;
+            }
+            if (ch === '-' && next === '-') { inLineComment = true; break; }
+            if (ch === "'") { inQuote = true; continue; }
+            if (ch === '[') { inBracket = true; continue; }
+
+            if (i === 0 || !/[a-zA-Z0-9_@#$\]]/.test(line[i - 1])) {
+                var sub = line.slice(i);
+                var m = sub.match(/^(?:NOT\s+)?IN\s*\(/i);
+                if (m) {
+                    var openParenPos = i + m[0].length - 1;
+                    var depth = 0;
+                    var closeParenPos = -1;
+                    var q2 = false;
+                    var b2 = false;
+                    for (var j = openParenPos; j < len; j++) {
+                        var c2 = line[j];
+                        if (q2) { if (c2 === "'") { if (line[j + 1] === "'") j++; else q2 = false; } continue; }
+                        if (b2) { if (c2 === ']') b2 = false; continue; }
+                        if (c2 === "'") { q2 = true; continue; }
+                        if (c2 === '[') { b2 = true; continue; }
+                        if (c2 === '(') depth++;
+                        else if (c2 === ')') {
+                            depth--;
+                            if (depth === 0) { closeParenPos = j; break; }
+                        }
+                    }
+                    if (closeParenPos > openParenPos) {
+                        var prefix = line.slice(0, openParenPos);
+                        var inner = line.slice(openParenPos + 1, closeParenPos);
+                        var suffix = line.slice(closeParenPos + 1);
+                        if (!/\bSELECT\b/i.test(inner) && inner.indexOf('--') < 0) {
+                            return { prefix: prefix, inner: inner, suffix: suffix };
+                        }
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    function wrapAndFormatInClauses(linesToWrap, keepInInline) {
         var maxLineLength = 110;
         var out = [];
 
-        var splitSqlItems = function (text) {
-            var items = [];
-            var current = '';
-            var inQuote = false;
-            for (var idx = 0; idx < text.length; idx++) {
-                var ch = text[idx];
-                if (ch === "'") {
-                    inQuote = !inQuote;
-                    current += ch;
-                } else if (ch === ',' && !inQuote) {
-                    var trimmed = current.trim();
-                    if (trimmed) items.push(trimmed);
-                    current = '';
-                } else {
-                    current += ch;
-                }
-            }
-            var lastTrimmed = current.trim();
-            if (lastTrimmed) items.push(lastTrimmed);
-            return items;
-        };
-
         for (var lineIdx = 0; lineIdx < linesToWrap.length; lineIdx++) {
             var curLineText = linesToWrap[lineIdx];
-
-            var inRegex = /^(.*?\b(?:NOT\s+)?IN\s*)\(([\s\S]*?)\)(.*)$/i;
-            var inMatch = curLineText.match(inRegex);
-
-            if (!inMatch) {
+            var found = findBalancedInClauseOnLine(curLineText);
+            if (!found) {
                 out.push(curLineText);
                 continue;
             }
 
-            var prefix = inMatch[1];
-            var inner = inMatch[2];
-            var suffix = inMatch[3];
-
-            if (/\bSELECT\b/i.test(inner)) {
-                out.push(curLineText);
-                continue;
-            }
-
-            var items = splitSqlItems(inner);
+            var items = splitSqlItemsRespectingParens(found.inner);
             if (items.length <= 1) {
-                out.push(curLineText);
+                out.push(found.prefix.trimEnd() + ' (' + (items.length === 1 ? items[0] : found.inner.trim()) + ')' + found.suffix);
                 continue;
             }
 
-            var singleLine = prefix.trimEnd() + ' (' + items.join(', ') + ')' + suffix;
+            var baseLineIndent = (curLineText.match(/^\s*/) || [''])[0];
+            if (!keepInInline) {
+                out.push(found.prefix.trimEnd() + ' (');
+                var multiIndent = baseLineIndent + '    ';
+                for (var mi = 0; mi < items.length; mi++) {
+                    out.push(multiIndent + items[mi] + (mi < items.length - 1 ? ',' : ''));
+                }
+                out.push(baseLineIndent + ')' + found.suffix);
+                continue;
+            }
+
+            var singleLine = found.prefix.trimEnd() + ' (' + items.join(', ') + ')' + found.suffix;
             if (singleLine.length <= maxLineLength) {
                 out.push(singleLine);
                 continue;
             }
 
-            var header = prefix.trimEnd() + ' ( ';
+            var header = found.prefix.trimEnd() + ' (';
             var openParenIndex = header.lastIndexOf('(');
-            var itemIndent = ' '.repeat(openParenIndex + 2);
-            var parenIndent = ' '.repeat(openParenIndex);
-
+            var itemIndent = ' '.repeat(openParenIndex + 1);
             var curWrappedLine = header;
+
             for (var k = 0; k < items.length; k++) {
                 var itm = items[k];
                 var isLast = (k === items.length - 1);
-                var itmWithSep = isLast ? itm : (itm + ',');
+                var itmWithSep = isLast ? (itm + ')' + found.suffix) : (itm + ',');
 
-                var testLine = curWrappedLine.endsWith(' ')
+                var testLine = curWrappedLine.endsWith('(')
                     ? (curWrappedLine + itmWithSep)
                     : (curWrappedLine + ' ' + itmWithSep);
 
-                if (testLine.length <= maxLineLength || curWrappedLine === header || curWrappedLine === itemIndent) {
+                if (testLine.length <= maxLineLength || curWrappedLine === header) {
                     curWrappedLine = testLine;
                 } else {
-                    if (!curWrappedLine.trim().endsWith(',')) {
-                        curWrappedLine += ',';
-                    }
                     out.push(curWrappedLine);
                     curWrappedLine = itemIndent + itmWithSep;
                 }
@@ -183,367 +937,874 @@ window.formatSqlDefault = (code) => {
             if (curWrappedLine.trim()) {
                 out.push(curWrappedLine);
             }
-
-            out.push(parenIndent + ')' + suffix);
         }
 
         return out;
-    };
-
-    var keepInInline = true;
-    if (window.userSettings) {
-        if (window.userSettings.keepInClauseOnSingleLine !== undefined) {
-            keepInInline = !!window.userSettings.keepInClauseOnSingleLine;
-        } else if (window.userSettings.KeepInClauseOnSingleLine !== undefined) {
-            keepInInline = !!window.userSettings.KeepInClauseOnSingleLine;
-        }
     }
 
-    var hints = [];
-    var hintRegex = /\bWITH\s*\(\s*(?:NOLOCK|READUNCOMMITTED|UPDLOCK|REPEATABLEREAD|SERIALIZABLE|READCOMMITTED|READCOMMITTEDLOCK|TABLOCK|TABLOCKX|PAGLOCK|ROWLOCK|NOWAIT|HOLDLOCK|XLOCK|NOEXPAND|FORCESEEK|FORCESCAN|FASTFIRSTROW|INDEX)(?:[^()]*|\([^()]*\))*\)/gi;
-    var processedCode = code.replace(hintRegex, function (match) {
-        var cleanHint = match.replace(/\s+/g, ' ')
-            .replace(/\bwith\b/gi, 'WITH')
-            .replace(/\bnolock\b/gi, 'NOLOCK')
-            .replace(/\breaduncommitted\b/gi, 'READUNCOMMITTED')
-            .replace(/\bupdlock\b/gi, 'UPDLOCK')
-            .replace(/\browlock\b/gi, 'ROWLOCK')
-            .replace(/\btablockx?\b/gi, function (m) { return m.toUpperCase(); })
-            .replace(/\(\s+/g, '(')
-            .replace(/\s+\)/g, ')');
-        hints.push(cleanHint);
-        return '__TBLHINT_' + (hints.length - 1) + '__';
-    });
+    function countTopLevelParensAndCase(lineText) {
+        var inSingle = false;
+        var inBracket = false;
+        var inDouble = false;
+        var inBlock = false;
+        var parenDelta = 0;
+        var caseOpens = 0;
+        var endTokens = 0;
+        var hasTrailingLineComment = false;
+        var len = lineText.length;
 
-    var unmaskHints = function (text) {
-        if (!hints || hints.length === 0 || !text) return text;
-        for (var h = 0; h < hints.length; h++) {
-            text = text.replace(new RegExp('__TBLHINT_' + h + '__', 'g'), hints[h]);
-        }
-        return text;
-    };
+        for (var i = 0; i < len; i++) {
+            var ch = lineText[i];
+            var next = i + 1 < len ? lineText[i + 1] : '';
 
-    var baseFormatted;
-    try {
-        baseFormatted = window.sqlFormatter.format(processedCode, {
-            language: 'tsql',
-            keywordCase: 'upper',
-            linesBetweenQueries: 2,
-            expressionWidth: keepInInline ? 300 : 50
-        });
-
-        if (keepInInline) {
-            baseFormatted = baseFormatted.replace(/\b((?:NOT\s+)?IN)\s*\(\s*\n([\s\S]*?)\n\s*\)/gi, function (match, inKw, inner) {
-                if (/\bSELECT\b/i.test(inner)) {
-                    return match;
-                }
-                var items = inner.split(/\r?\n/)
-                    .map(function (s) { return s.trim(); })
-                    .filter(function (s) { return s.length > 0; })
-                    .join(' ')
-                    .replace(/\s*,\s*/g, ', ');
-                return inKw + ' (' + items + ')';
-            });
-        }
-        if (false) var _ignore = window.sqlFormatter.format(code, {
-        });
-    } catch (e) {
-        return code;
-    }
-
-    try {
-        var lines = baseFormatted.split(/\r?\n/);
-        var result = [];
-
-        var clausePatterns = [
-            { name: 'SELECT DISTINCT' },
-            { name: 'SELECT' },
-            { name: 'FROM' },
-            { name: 'WHERE' },
-            { name: 'GROUP BY' },
-            { name: 'ORDER BY' },
-            { name: 'HAVING' },
-            { name: 'SET' },
-            { name: 'VALUES' },
-            { name: 'INSERT INTO' }
-        ];
-
-        var isClauseKeyword = function (str) {
-            var upper = str.trim().toUpperCase();
-            return clausePatterns.some(function (p) {
-                return upper === p.name || upper.indexOf(p.name + ' ') === 0;
-            });
-        };
-
-        for (var i = 0; i < lines.length; i++) {
-            var line = lines[i];
-            var trimmed = line.trim();
-
-            if (!trimmed) {
-                result.push(line);
+            if (inBlock) {
+                if (ch === '*' && next === '/') { inBlock = false; i++; }
+                continue;
+            }
+            if (inSingle) {
+                if (ch === "'") { if (next === "'") i++; else inSingle = false; }
+                continue;
+            }
+            if (inBracket) {
+                if (ch === ']') { if (next === ']') i++; else inBracket = false; }
+                continue;
+            }
+            if (inDouble) {
+                if (ch === '"') { if (next === '"') i++; else inDouble = false; }
                 continue;
             }
 
-            var leadingSpaces = line.match(/^\s*/)[0];
-            var baseIndentLen = leadingSpaces.length;
+            if (ch === '-' && next === '-') {
+                hasTrailingLineComment = true;
+                break;
+            }
+            if (ch === '/' && next === '*') { inBlock = true; i++; continue; }
+            if (ch === "'") { inSingle = true; continue; }
+            if (ch === '[') { inBracket = true; continue; }
+            if (ch === '"') { inDouble = true; continue; }
 
-            var matchedClause = null;
-            for (var cIdx = 0; cIdx < clausePatterns.length; cIdx++) {
-                if (trimmed.toUpperCase() === clausePatterns[cIdx].name) {
-                    matchedClause = clausePatterns[cIdx].name;
+            if (ch === '(') { parenDelta++; continue; }
+            if (ch === ')') { parenDelta--; continue; }
+
+            if (/[a-zA-Z_]/.test(ch) && (i === 0 || !/[a-zA-Z0-9_@#$\]]/.test(lineText[i - 1]))) {
+                var wm = lineText.slice(i).match(/^[a-zA-Z_]+/);
+                if (wm) {
+                    var wUpper = wm[0].toUpperCase();
+                    if (wUpper === 'CASE') caseOpens++;
+                    else if (wUpper === 'END') endTokens++;
+                    i += wm[0].length - 1;
+                }
+            }
+        }
+
+        return {
+            parenDelta: parenDelta,
+            caseOpens: caseOpens,
+            endTokens: endTokens,
+            hasTrailingLineComment: hasTrailingLineComment
+        };
+    }
+
+    function findTopLevelOnIndex(lineText) {
+        var inSingle = false;
+        var inBracket = false;
+        var inDouble = false;
+        var inBlock = false;
+        var parenDepth = 0;
+        var len = lineText.length;
+
+        for (var i = 0; i < len; i++) {
+            var ch = lineText[i];
+            var next = i + 1 < len ? lineText[i + 1] : '';
+
+            if (inBlock) {
+                if (ch === '*' && next === '/') { inBlock = false; i++; }
+                continue;
+            }
+            if (inSingle) {
+                if (ch === "'") { if (next === "'") i++; else inSingle = false; }
+                continue;
+            }
+            if (inBracket) {
+                if (ch === ']') { if (next === ']') i++; else inBracket = false; }
+                continue;
+            }
+            if (inDouble) {
+                if (ch === '"') { if (next === '"') i++; else inDouble = false; }
+                continue;
+            }
+
+            if (ch === '-' && next === '-') break;
+            if (ch === '/' && next === '*') { inBlock = true; i++; continue; }
+            if (ch === "'") { inSingle = true; continue; }
+            if (ch === '[') { inBracket = true; continue; }
+            if (ch === '"') { inDouble = true; continue; }
+            if (ch === '(') { parenDepth++; continue; }
+            if (ch === ')') { parenDepth--; continue; }
+
+            if (parenDepth === 0 && (ch === 'O' || ch === 'o') && i > 0 && /\s/.test(lineText[i - 1])) {
+                if (/^ON(?=\s|\()/i.test(lineText.slice(i))) {
+                    return i;
+                }
+            }
+        }
+        return -1;
+    }
+
+    function findTopLevelAsBeginSpan(lineText) {
+        var len = lineText.length;
+        var inSq = false, inBr = false, inDq = false, inBc = false;
+        for (var i = 0; i < len; i++) {
+            var ch = lineText.charAt(i);
+            if (inBc) {
+                if (ch === '*' && i + 1 < len && lineText.charAt(i + 1) === '/') { inBc = false; i++; }
+                continue;
+            }
+            if (inSq) {
+                if (ch === "'") {
+                    if (i + 1 < len && lineText.charAt(i + 1) === "'") { i++; continue; }
+                    inSq = false;
+                }
+                continue;
+            }
+            if (inBr) {
+                if (ch === ']') {
+                    if (i + 1 < len && lineText.charAt(i + 1) === ']') { i++; continue; }
+                    inBr = false;
+                }
+                continue;
+            }
+            if (inDq) {
+                if (ch === '"') {
+                    if (i + 1 < len && lineText.charAt(i + 1) === '"') { i++; continue; }
+                    inDq = false;
+                }
+                continue;
+            }
+            if (ch === '-' && i + 1 < len && lineText.charAt(i + 1) === '-') break;
+            if (ch === '/' && i + 1 < len && lineText.charAt(i + 1) === '*') { inBc = true; i++; continue; }
+            if (ch === "'") { inSq = true; continue; }
+            if (ch === '[') { inBr = true; continue; }
+            if (ch === '"') { inDq = true; continue; }
+
+            if ((ch === 'A' || ch === 'a') && (i === 0 || /\s|\)/.test(lineText.charAt(i - 1)))) {
+                var slice = lineText.slice(i);
+                var m = slice.match(/^AS\s+BEGIN(?=\s|$|--|\/\*|;)/i);
+                if (m) {
+                    var before = lineText.slice(0, i).trim();
+                    if (!/\b(?:EXECUTE|EXEC)$/i.test(before)) {
+                        return { start: i, end: i + m[0].length };
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    function preNormalizeProceduralAndCteLines(lines) {
+        // 1. Split procedural BEGIN / ELSE / AS BEGIN glued onto headers or closing parens
+        var procSplit = [];
+        for (var i = 0; i < lines.length; i++) {
+            var raw = lines[i];
+            var tr = raw.trim();
+            if (!tr) {
+                procSplit.push(raw);
+                continue;
+            }
+            var indent = (raw.match(/^\s*/) || [''])[0];
+
+            var asBeginSpan = findTopLevelAsBeginSpan(raw);
+            if (asBeginSpan) {
+                var beforeAs = raw.slice(0, asBeginSpan.start).trim();
+                var afterBegin = raw.slice(asBeginSpan.end).trim();
+                var asIndent = indent;
+                for (var back = procSplit.length - 1; back >= 0 && back >= procSplit.length - 25; back--) {
+                    var bRaw = procSplit[back];
+                    var bTrim = bRaw.trim();
+                    if (!bTrim) continue;
+                    var bLead = (bRaw.match(/^\s*/) || [''])[0];
+                    if (/^(?:CREATE|ALTER)\b/i.test(bTrim) && bLead.length < indent.length) {
+                        asIndent = bLead;
+                        break;
+                    }
+                }
+                if (beforeAs) {
+                    procSplit.push(indent + beforeAs);
+                }
+                procSplit.push(asIndent + 'AS');
+                if (afterBegin) {
+                    var tryCatchTrail = afterBegin.match(/^(TRY|CATCH)(?:\s+(.*))?$/i);
+                    if (tryCatchTrail) {
+                        var tcAfter = tryCatchTrail[2] ? tryCatchTrail[2].trim() : '';
+                        if (tcAfter && /^--|^\/\*/.test(tcAfter)) {
+                            procSplit.push(asIndent + 'BEGIN ' + tryCatchTrail[1].toUpperCase() + ' ' + tcAfter);
+                        } else {
+                            procSplit.push(asIndent + 'BEGIN ' + tryCatchTrail[1].toUpperCase());
+                            if (tcAfter) procSplit.push(asIndent + tcAfter);
+                        }
+                    } else if (/^--|^\/\*/.test(afterBegin)) {
+                        procSplit.push(asIndent + 'BEGIN ' + afterBegin);
+                    } else {
+                        procSplit.push(asIndent + 'BEGIN');
+                        procSplit.push(asIndent + afterBegin);
+                    }
+                } else {
+                    procSplit.push(asIndent + 'BEGIN');
+                }
+                continue;
+            }
+
+            var tryCatchInlineMatch = tr.match(/^(BEGIN|END)\s+(TRY|CATCH)(?:\s+(?!;|--|\/\*)(.+))?$/i);
+            if (tryCatchInlineMatch) {
+                var tcHeader = tryCatchInlineMatch[1].toUpperCase() + ' ' + tryCatchInlineMatch[2].toUpperCase();
+                var tcTrail = tryCatchInlineMatch[3] ? tryCatchInlineMatch[3].trim() : '';
+                if (!tcTrail && /;$/.test(tr)) {
+                    tcHeader += ';';
+                }
+                procSplit.push(indent + tcHeader);
+                if (tcTrail) {
+                    procSplit.push(indent + tcTrail);
+                }
+                continue;
+            }
+
+            var endElseBeginMatch = tr.match(/^END\s+ELSE\s+BEGIN(?:\s+(.*))?$/i);
+            if (endElseBeginMatch) {
+                procSplit.push(indent + 'END');
+                procSplit.push(indent + 'ELSE');
+                procSplit.push(indent + 'BEGIN');
+                if (endElseBeginMatch[1] && endElseBeginMatch[1].trim()) {
+                    procSplit.push(indent + endElseBeginMatch[1].trim());
+                }
+                continue;
+            }
+
+            var endElseMatch = tr.match(/^END\s+ELSE(?:\s+(.*))?$/i);
+            if (endElseMatch) {
+                procSplit.push(indent + 'END');
+                procSplit.push(indent + 'ELSE');
+                if (endElseMatch[1] && endElseMatch[1].trim()) {
+                    procSplit.push(indent + endElseMatch[1].trim());
+                }
+                continue;
+            }
+
+            var parenBeginMatch = tr.match(/^(\).*?)\s+BEGIN(?:\s+(.*))?$/i);
+            if (parenBeginMatch) {
+                procSplit.push(indent + parenBeginMatch[1].trimEnd());
+                procSplit.push(indent + 'BEGIN');
+                if (parenBeginMatch[2] && parenBeginMatch[2].trim()) {
+                    procSplit.push(indent + parenBeginMatch[2].trim());
+                }
+                continue;
+            }
+
+            var beginInlineMatch = tr.match(/^BEGIN\s+(.+)$/i);
+            if (beginInlineMatch && !/^(?:TRAN|TRANSACTION|TRY|CATCH|DISTRIBUTED|DIALOG|CONVERSATION|--|\/\*)/i.test(beginInlineMatch[1])) {
+                procSplit.push(indent + 'BEGIN');
+                procSplit.push(indent + beginInlineMatch[1].trim());
+                continue;
+            }
+
+            var elseBeginMatch = tr.match(/^ELSE\s+BEGIN(?:\s+(.*))?$/i);
+            if (elseBeginMatch) {
+                procSplit.push(indent + 'ELSE');
+                procSplit.push(indent + 'BEGIN');
+                if (elseBeginMatch[1] && elseBeginMatch[1].trim()) {
+                    procSplit.push(indent + elseBeginMatch[1].trim());
+                }
+                continue;
+            }
+
+            procSplit.push(raw);
+        }
+
+        // 2. Remove unnecessary blank lines inside a single block (especially right before END/ELSE)
+        var compactedBlanks = [];
+        for (var j = 0; j < procSplit.length; j++) {
+            if (!procSplit[j].trim()) continue;
+            compactedBlanks.push(procSplit[j]);
+        }
+
+        // 3. Merge WITH\n    cteName AS ( into WITH cteName AS ( and unindent CTE wrapper by 4
+        var cteNormalized = [];
+        for (var c = 0; c < compactedBlanks.length; c++) {
+            var cur = compactedBlanks[c];
+            var curTrim = cur.trim();
+            var curIndent = (cur.match(/^\s*/) || [''])[0];
+            if (curTrim.toUpperCase() === 'WITH' && c + 1 < compactedBlanks.length) {
+                var nextLine = compactedBlanks[c + 1];
+                var nextTrim = nextLine.trim();
+                var nextIndentLen = (nextLine.match(/^\s*/) || [''])[0].length;
+                if (nextIndentLen === curIndent.length + 4 && /^[a-zA-Z0-9_\[\]"]+(?:\s*\([^)]*\))?\s+AS\s*\(/i.test(nextTrim)) {
+                    cteNormalized.push(curIndent + 'WITH ' + nextTrim);
+                    var pDepth = countTopLevelParensAndCase(nextTrim).parenDelta;
+                    var k = c + 2;
+                    while (k < compactedBlanks.length) {
+                        var cLine = compactedBlanks[k];
+                        var cIndentLen = (cLine.match(/^\s*/) || [''])[0].length;
+                        var cTrim = cLine.trim();
+                        if (pDepth === 0 && !/^(?:,|\)\s*,)/.test(cTrim) && !/^[a-zA-Z0-9_\[\]"]+(?:\s*\([^)]*\))?\s+AS\s*\(/i.test(cTrim)) {
+                            break;
+                        }
+                        var shifted = cIndentLen >= 4 ? cLine.slice(4) : cTrim;
+                        cteNormalized.push(shifted);
+                        pDepth += countTopLevelParensAndCase(cTrim).parenDelta;
+                        k++;
+                        if (pDepth <= 0 && cTrim === ')') {
+                            break;
+                        }
+                    }
+                    c = k - 1;
+                    continue;
+                }
+            }
+            cteNormalized.push(cur);
+        }
+
+        return cteNormalized;
+    }
+
+    function collapseCompactOverClauses(lines) {
+        var out = [];
+        for (var i = 0; i < lines.length; i++) {
+            var line = lines[i];
+            var tr = line.trim();
+            var leadLen = (line.match(/^\s*/) || [''])[0].length;
+
+            if (/\bOVER\s*\($/i.test(tr) && i + 1 < lines.length) {
+                var depth = 1;
+                var endIdx = -1;
+                var innerParts = [];
+                var hasUnsafeComment = false;
+                for (var j = i + 1; j < lines.length; j++) {
+                    var jl = lines[j];
+                    var jt = jl.trim();
+                    if (/--/.test(jt) || /\/\*/.test(jt)) {
+                        hasUnsafeComment = true;
+                        break;
+                    }
+                    var stats = countTopLevelParensAndCase(jt);
+                    depth += stats.parenDelta;
+                    if (depth <= 0 && /^\)/.test(jt)) {
+                        endIdx = j;
+                        break;
+                    }
+                    innerParts.push(jt);
+                }
+
+                if (!hasUnsafeComment && endIdx > i) {
+                    var collapsed = line + innerParts.join(' ').replace(/\(\s+/g, '(').replace(/\s+\)/g, ')').replace(/\s*,\s*/g, ', ') + lines[endIdx].trim();
+                    if (collapsed.length <= 105 && innerParts.join(' ').length <= 75) {
+                        out.push(collapsed);
+                        i = endIdx;
+                        continue;
+                    }
+                }
+            }
+            out.push(line);
+        }
+        return out;
+    }
+
+    function shiftLinesBy(linesArr, delta) {
+        if (!delta) return linesArr.slice();
+        return linesArr.map(function (ln) {
+            if (!ln.trim()) return '';
+            if (delta > 0) return ' '.repeat(delta) + ln;
+            var lead = (ln.match(/^\s*/) || [''])[0].length;
+            return ln.slice(Math.min(lead, -delta));
+        });
+    }
+
+    function formatRedgateScope(scopeLines, baseIndent) {
+        var result = [];
+        var len = scopeLines.length;
+
+        function indentOf(ln) {
+            return (ln.match(/^\s*/) || [''])[0].length;
+        }
+
+        function collectChildSlice(afterIdx, parentIndent) {
+            var children = [];
+            var j = afterIdx + 1;
+            while (j < len) {
+                var ln = scopeLines[j];
+                if (!ln.trim()) {
+                    j++;
+                    continue;
+                }
+                if (indentOf(ln) <= parentIndent) {
                     break;
                 }
+                children.push(ln);
+                j++;
+            }
+            return { children: children, nextIdx: j - 1 };
+        }
+
+        function collectBalancedFromChildren(arr, startPos) {
+            var slice = [arr[startPos]];
+            var depth = countTopLevelParensAndCase(arr[startPos].trim()).parenDelta;
+            var k = startPos + 1;
+            while (k < arr.length && depth > 0) {
+                slice.push(arr[k]);
+                depth += countTopLevelParensAndCase(arr[k].trim()).parenDelta;
+                k++;
+            }
+            return { block: slice, nextPos: k };
+        }
+
+        for (var i = 0; i < len; i++) {
+            var raw = scopeLines[i];
+            var tr = raw.trim();
+            if (!tr) continue;
+
+            var leadLen = indentOf(raw);
+            var indentStr = ' '.repeat(leadLen);
+            var upper = tr.toUpperCase();
+
+            // 1. SELECT: move TOP ... DISTINCT ... ALL onto SELECT line; recursively format children
+            if (upper === 'SELECT' && i + 1 < len && indentOf(scopeLines[i + 1]) > leadLen) {
+                var selSlice = collectChildSlice(i, leadLen);
+                var selChildren = formatRedgateScope(selSlice.children, leadLen + 4);
+                var header = indentStr + 'SELECT';
+
+                if (selChildren.length > 0) {
+                    var firstChildTrim = selChildren[0].trim();
+                    var modMatch = firstChildTrim.match(/^((?:(?:TOP\s*(?:\([^)]*\)|\d+)(?:\s+PERCENT)?(?:\s+WITH\s+TIES)?|DISTINCT|ALL)\s*)+)(.*)$/i);
+                    if (modMatch && modMatch[1].trim()) {
+                        var modifiers = modMatch[1].trim().replace(/\s+/g, ' ').toUpperCase();
+                        header += ' ' + modifiers;
+                        var rest = modMatch[2].trim();
+                        if (rest) {
+                            selChildren[0] = ' '.repeat(leadLen + 4) + rest;
+                        } else {
+                            selChildren.shift();
+                        }
+                    }
+                }
+
+                result.push(header);
+                for (var sc = 0; sc < selChildren.length; sc++) result.push(selChildren[sc]);
+                i = selSlice.nextIdx;
+                continue;
             }
 
-            if (matchedClause && i + 1 < lines.length) {
-                var nextLine = lines[i + 1];
-                var nextTrimmed = nextLine.trim();
+            // 2. FROM: merge first table, put JOIN flush at leadLen, ON at leadLen + 4, AND/OR at leadLen + 7
+            if (upper === 'FROM' && i + 1 < len && indentOf(scopeLines[i + 1]) > leadLen) {
+                var fromSlice = collectChildSlice(i, leadLen);
+                var ch = fromSlice.children;
+                var idx = 0;
 
-                if (nextTrimmed.indexOf('--') === 0 || nextTrimmed.indexOf('/*') === 0) {
-                    result.push(line);
-                    continue;
+                if (ch.length > 0) {
+                    var firstTrim = ch[0].trim();
+                    if (/^[\-\/]\*|^--/.test(firstTrim)) {
+                        result.push(indentStr + 'FROM');
+                    } else if (firstTrim === '(') {
+                        var drvBlock = collectBalancedFromChildren(ch, 0);
+                        result.push(indentStr + 'FROM (');
+                        var innerDrv = drvBlock.block.slice(1, -1);
+                        var formattedDrv = formatRedgateScope(shiftLinesBy(innerDrv, -4), leadLen + 4);
+                        for (var di = 0; di < formattedDrv.length; di++) result.push(formattedDrv[di]);
+                        if (drvBlock.block.length > 1) {
+                            result.push(indentStr + drvBlock.block[drvBlock.block.length - 1].trim());
+                        }
+                        idx = drvBlock.nextPos;
+                    } else {
+                        result.push(indentStr + 'FROM ' + firstTrim);
+                        idx = 1;
+                    }
+                } else {
+                    result.push(indentStr + 'FROM');
                 }
 
-                if (isClauseKeyword(nextTrimmed) || nextTrimmed === ')' || nextTrimmed === 'END') {
-                    result.push(line);
-                    continue;
-                }
+                var joinBaseRegex = /^(?:(?:INNER|LEFT|RIGHT|FULL|CROSS)\s+(?:OUTER\s+)?JOIN|JOIN|CROSS\s+APPLY|OUTER\s+APPLY)\b/i;
 
-                result.push(leadingSpaces + matchedClause + ' ' + nextTrimmed);
-                i++;
+                while (idx < ch.length) {
+                    var cLine = ch[idx];
+                    var cTrim = cLine.trim();
+                    var cIndent = indentOf(cLine);
 
-                var alignColLen = baseIndentLen + matchedClause.length + 1;
-                var alignIndent = ' '.repeat(alignColLen);
-
-                while (i + 1 < lines.length) {
-                    var peekLine = lines[i + 1];
-                    var peekTrimmed = peekLine.trim();
-                    var peekLeading = peekLine.match(/^\s*/)[0].length;
-
-                    if (!peekTrimmed) {
-                        result.push(peekLine);
-                        i++;
-                        continue;
-                    }
-
-                    if (peekLeading <= baseIndentLen && (isClauseKeyword(peekTrimmed) || peekTrimmed.indexOf(')') === 0)) {
-                        break;
-                    }
-
-                    if (matchedClause === 'FROM' && peekTrimmed.match(/^(INNER\s+|LEFT\s+|RIGHT\s+|FULL\s+|CROSS\s+)?(OUTER\s+)?(JOIN\b)/i)) {
-                        i++;
-                        var joinIndent = ' '.repeat(baseIndentLen + 4);
-                        var onIndent = ' '.repeat(baseIndentLen + 8);
-
-                        var onMatch = peekTrimmed.match(/\s+(ON\b.*)$/i);
-                        if (onMatch) {
-                            var joinPart = peekTrimmed.substring(0, onMatch.index).trim();
-                            var onPart = onMatch[1].trim();
-                            result.push(joinIndent + joinPart);
-                            result.push(onIndent + onPart);
+                    if (cIndent === leadLen + 4 && joinBaseRegex.test(cTrim)) {
+                        var joinParenStats = countTopLevelParensAndCase(cTrim);
+                        if (joinParenStats.parenDelta > 0) {
+                            var joinBlk = collectBalancedFromChildren(ch, idx);
+                            var jHead = joinBlk.block[0].trim();
+                            result.push(indentStr + jHead);
+                            var innerJoinSub = joinBlk.block.slice(1, -1);
+                            var fmtJoinSub = formatRedgateScope(shiftLinesBy(innerJoinSub, -4), leadLen + 4);
+                            for (var ji = 0; ji < fmtJoinSub.length; ji++) result.push(fmtJoinSub[ji]);
+                            if (joinBlk.block.length > 1) {
+                                var closingJoinLine = joinBlk.block[joinBlk.block.length - 1].trim();
+                                var closeOnIdx = findTopLevelOnIndex(closingJoinLine);
+                                if (closeOnIdx > 0) {
+                                    result.push(indentStr + closingJoinLine.slice(0, closeOnIdx).trimEnd());
+                                    result.push(' '.repeat(leadLen + 4) + closingJoinLine.slice(closeOnIdx).trim());
+                                } else {
+                                    result.push(indentStr + closingJoinLine);
+                                }
+                            }
+                            idx = joinBlk.nextPos;
                         } else {
-                            result.push(joinIndent + peekTrimmed);
+                            var onIdx = findTopLevelOnIndex(cTrim);
+                            if (onIdx > 0) {
+                                result.push(indentStr + cTrim.slice(0, onIdx).trimEnd());
+                                result.push(' '.repeat(leadLen + 4) + cTrim.slice(onIdx).trim());
+                            } else {
+                                result.push(indentStr + cTrim);
+                            }
+                            idx++;
+                        }
+
+                        // Align ON's following AND/OR branches (plus any nested subqueries inside ON) to ON + 3 (= leadLen + 7)
+                        var onCondGroup = [];
+                        while (idx < ch.length) {
+                            var nextC = ch[idx];
+                            var nextCTrim = nextC.trim();
+                            var nextCIndent = indentOf(nextC);
+                            if (nextCIndent === leadLen + 4 && joinBaseRegex.test(nextCTrim)) break;
+                            if (nextCIndent === leadLen + 4 && !/^(?:AND|OR)\b/i.test(nextCTrim)) break;
+                            onCondGroup.push(nextC);
+                            idx++;
+                        }
+                        if (onCondGroup.length > 0) {
+                            var fmtOnGroup = formatRedgateScope(onCondGroup, leadLen + 4);
+                            var shiftedOnGroup = shiftLinesBy(fmtOnGroup, 3);
+                            for (var oi = 0; oi < shiftedOnGroup.length; oi++) result.push(shiftedOnGroup[oi]);
                         }
                         continue;
                     }
 
-                    if (peekLeading === baseIndentLen + 2) {
-                        i++;
-                        result.push(alignIndent + peekTrimmed);
-                    } else if (peekLeading > baseIndentLen + 2) {
-                        i++;
-                        var extraSpaces = ' '.repeat(peekLeading - (baseIndentLen + 2));
-                        result.push(alignIndent + extraSpaces + peekTrimmed);
+                    // Comma-separated FROM table or nested expression inside FROM
+                    var subBlock = collectBalancedFromChildren(ch, idx);
+                    var fmtSub = formatRedgateScope(subBlock.block, leadLen + 4);
+                    var shiftedSub = shiftLinesBy(fmtSub, 1); // align under 'FROM ' (leadLen + 5)
+                    for (var si = 0; si < shiftedSub.length; si++) result.push(shiftedSub[si]);
+                    idx = subBlock.nextPos;
+                }
+
+                i = fromSlice.nextIdx;
+                continue;
+            }
+
+            // 3. WHERE / HAVING / SET / VALUES / INSERT INTO: inline first item & align continuation under item column
+            if ((upper === 'WHERE' || upper === 'HAVING' || upper === 'SET' || upper === 'VALUES' || upper === 'INSERT INTO')
+                && i + 1 < len && indentOf(scopeLines[i + 1]) > leadLen) {
+                var clSlice = collectChildSlice(i, leadLen);
+                var clChildren = formatRedgateScope(clSlice.children, leadLen + 4);
+
+                if (clChildren.length > 0 && !/^--|^\/\*/.test(clChildren[0].trim())) {
+                    var firstLineTrim = clChildren[0].trim();
+                    if (upper === 'INSERT INTO' && firstLineTrim.endsWith('(') && clChildren.length > 1) {
+                        result.push(indentStr + tr + ' ' + firstLineTrim);
+                        for (var ii = 1; ii < clChildren.length; ii++) result.push(clChildren[ii]);
+                    } else if (upper === 'VALUES' && firstLineTrim === '(') {
+                        result.push(indentStr + tr);
+                        for (var vi = 0; vi < clChildren.length; vi++) result.push(clChildren[vi]);
                     } else {
-                        break;
+                        result.push(indentStr + tr + ' ' + firstLineTrim);
+                        var shiftDelta = (tr.length + 1) - 4;
+                        var shiftedTail = shiftLinesBy(clChildren.slice(1), shiftDelta);
+                        for (var ti = 0; ti < shiftedTail.length; ti++) result.push(shiftedTail[ti]);
                     }
+                } else {
+                    result.push(indentStr + tr);
+                    for (var ci = 0; ci < clChildren.length; ci++) result.push(clChildren[ci]);
                 }
-            } else {
-                result.push(line);
+
+                i = clSlice.nextIdx;
+                continue;
             }
+
+            // 4. Parenthesized subquery or CASE/paren block inside SELECT/WHERE/etc.
+            if (i + 1 < len && indentOf(scopeLines[i + 1]) > leadLen) {
+                var nestedSlice = collectChildSlice(i, leadLen);
+                var formattedNested = formatRedgateScope(nestedSlice.children, leadLen + 4);
+                result.push(raw);
+                for (var ni = 0; ni < formattedNested.length; ni++) result.push(formattedNested[ni]);
+                i = nestedSlice.nextIdx;
+                continue;
+            }
+
+            result.push(raw);
         }
 
-        result = wrapInClauses(result);
-        return unmaskHints(result.join('\n'));
-    } catch (err) {
-        return unmaskHints(wrapInClauses(baseFormatted.split(/\r?\n/)).join('\n'));
-    }
-};
-
-window.formatSqlCollapsed = (code) => {
-    if (!window.sqlFormatter) {
-        throw new Error("SQL Formatter is not loaded correctly.");
-    }
-    if (!code || !code.trim()) return code;
-
-    // Ensure boundary between closing bracket/paren and ON keyword
-    var normalizedCode = code.replace(/(\))\s*(ON\b)/gi, '$1 $2');
-
-    var hints = [];
-    var hintRegex = /\bWITH\s*\(\s*(?:NOLOCK|READUNCOMMITTED|UPDLOCK|REPEATABLEREAD|SERIALIZABLE|READCOMMITTED|READCOMMITTEDLOCK|TABLOCK|TABLOCKX|PAGLOCK|ROWLOCK|NOWAIT|HOLDLOCK|XLOCK|NOEXPAND|FORCESEEK|FORCESCAN|FASTFIRSTROW|INDEX)(?:[^()]*|\([^()]*\))*\)/gi;
-    var processedCode = normalizedCode.replace(hintRegex, function (match) {
-        var cleanHint = match.replace(/\s+/g, '')
-            .replace(/\bwith\b/gi, 'WITH')
-            .replace(/\bnolock\b/gi, 'NOLOCK')
-            .replace(/\breaduncommitted\b/gi, 'READUNCOMMITTED')
-            .replace(/\bupdlock\b/gi, 'UPDLOCK')
-            .replace(/\browlock\b/gi, 'ROWLOCK')
-            .replace(/\btablockx?\b/gi, function (m) { return m.toUpperCase(); });
-        hints.push(cleanHint);
-        return '__TBLHINT_' + (hints.length - 1) + '__';
-    });
-
-    var unmaskHints = function (text) {
-        if (!hints || hints.length === 0 || !text) return text;
-        for (var h = 0; h < hints.length; h++) {
-            text = text.replace(new RegExp('__TBLHINT_' + h + '__', 'g'), hints[h]);
-        }
-        return text;
-    };
-
-    var baseFormatted;
-    try {
-        baseFormatted = window.sqlFormatter.format(processedCode, {
-            language: 'tsql',
-            keywordCase: 'upper',
-            linesBetweenQueries: 2,
-            expressionWidth: 1000
-        });
-    } catch (e) {
-        return code;
+        return result;
     }
 
-    try {
-        var lines = baseFormatted.split(/\r?\n/);
-        var result = [];
-
-        var clauseKeywords = ['SELECT', 'SELECT DISTINCT', 'FROM', 'WHERE', 'GROUP BY', 'HAVING', 'ORDER BY', 'SET', 'VALUES', 'INSERT INTO'];
-        var isClause = function (line) {
-            var t = line.trim().toUpperCase();
-            return clauseKeywords.some(function (k) { return t === k || t.indexOf(k + ' ') === 0; });
-        };
-
-        var compactOperators = function (str) {
-            var parts = str.split(/('(?:''|[^'])*')/g);
-            for (var p = 0; p < parts.length; p++) {
-                if (p % 2 === 0) {
-                    parts[p] = parts[p]
-                        .replace(/\s*(>=|<=|<>|!=|=|>|<)\s*/g, '$1')
-                        .replace(/\s*\bAND\b\s*/g, ' AND ')
-                        .replace(/\s*\bOR\b\s*/g, ' OR ');
-                }
-            }
-            return parts.join('');
-        };
+    function applyProceduralBlockIndentation(lines) {
+        var out = [];
+        var procDepth = 0;
+        var caseDepth = 0;
 
         for (var i = 0; i < lines.length; i++) {
-            var line = lines[i];
-            var trimmed = line.trim();
-            if (!trimmed) {
-                result.push(line);
+            var ln = lines[i];
+            var tr = ln.trim();
+            if (!tr) {
+                out.push('');
                 continue;
             }
 
-            var upper = trimmed.toUpperCase();
-
-            // 1. SELECT / SELECT DISTINCT
-            if (upper === 'SELECT' || upper === 'SELECT DISTINCT') {
-                var selectKeyword = upper;
-                var columns = [];
-                while (i + 1 < lines.length) {
-                    var next = lines[i + 1].trim();
-                    if (!next) { i++; continue; }
-                    if (isClause(next) || next === ')' || next === 'END') break;
-                    columns.push(next.replace(/,$/, ''));
-                    i++;
-                }
-                result.push(selectKeyword + ' ' + columns.join(', '));
-                continue;
+            var upper = tr.toUpperCase();
+            var isProcEnd = /^(?:END\s+TRY|END\s+CATCH|END\b(?:\s*;)?)$/i.test(tr) && caseDepth === 0;
+            if (isProcEnd && procDepth > 0) {
+                procDepth--;
             }
 
-            // 2. FROM
-            if (upper === 'FROM' || upper.indexOf('FROM ') === 0) {
-                var fromContent = '';
-                if (upper === 'FROM') {
-                    i++;
-                    fromContent = lines[i].trim();
-                } else {
-                    fromContent = trimmed.substring(5).trim();
-                }
-                result.push('FROM ' + fromContent);
+            var blockPrefix = procDepth > 0 ? ' '.repeat(procDepth * 4) : '';
+            out.push(blockPrefix + ln);
 
-                while (i + 1 < lines.length) {
-                    var peek = lines[i + 1].trim();
-                    if (!peek) { i++; continue; }
-                    if (isClause(peek) || peek === ')' || peek === 'END') break;
-
-                    if (peek.match(/^(INNER\s+|LEFT\s+|RIGHT\s+|FULL\s+|CROSS\s+)?(OUTER\s+)?JOIN\b/i)) {
-                        i++;
-                        var joinLine = peek;
-                        if (i + 1 < lines.length) {
-                            var nextAfterJoin = lines[i + 1].trim();
-                            if (nextAfterJoin.match(/^ON\b/i)) {
-                                i++;
-                                joinLine += ' ' + nextAfterJoin;
-                            }
-                        }
-
-                        var onIdx = joinLine.search(/\bON\b/i);
-                        if (onIdx !== -1) {
-                            var joinPart = joinLine.substring(0, onIdx);
-                            var onPart = joinLine.substring(onIdx);
-                            joinLine = joinPart.trimEnd() + ' ' + compactOperators(onPart);
-                        }
-                        result.push('     ' + joinLine);
-                        continue;
-                    }
-
-                    i++;
-                    result.push('     ' + peek);
-                }
-                continue;
+            var stats = countTopLevelParensAndCase(tr);
+            caseDepth += stats.caseOpens;
+            var remainingEnds = stats.endTokens;
+            if (isProcEnd && remainingEnds > 0) {
+                remainingEnds--;
+            }
+            while (remainingEnds > 0 && caseDepth > 0) {
+                caseDepth--;
+                remainingEnds--;
             }
 
-            // 3. WHERE / HAVING
-            if (upper === 'WHERE' || upper === 'HAVING') {
-                var clauseName = upper;
-                var conditions = [];
-                while (i + 1 < lines.length) {
-                    var nextCond = lines[i + 1].trim();
-                    if (!nextCond) { i++; continue; }
-                    if (isClause(nextCond) || nextCond === ')' || nextCond === 'END') break;
-                    conditions.push(nextCond);
-                    i++;
-                }
-                var mergedCond = conditions.join(' ');
-                mergedCond = compactOperators(mergedCond);
-                result.push(clauseName + ' ' + mergedCond);
-                continue;
+            if (/^BEGIN\b(?!\s+(?:TRAN|TRANSACTION|DISTRIBUTED|DIALOG|CONVERSATION)\b)/i.test(tr)) {
+                procDepth++;
             }
-
-            // 4. ORDER BY / GROUP BY
-            if (upper === 'ORDER BY' || upper === 'GROUP BY') {
-                var groupKeyword = upper;
-                var items = [];
-                while (i + 1 < lines.length) {
-                    var nextItem = lines[i + 1].trim();
-                    if (!nextItem) { i++; continue; }
-                    if (isClause(nextItem) || nextItem === ')' || nextItem === 'END') break;
-                    items.push(nextItem.replace(/,$/, ''));
-                    i++;
-                }
-                result.push(groupKeyword + ' ' + items.join(', '));
-                continue;
-            }
-
-            result.push(line);
         }
 
-        return unmaskHints(result.join('\n'));
-    } catch (err) {
-        return unmaskHints(baseFormatted);
+        return out;
     }
-};
+
+    function formatSingleStatementDefault(stmtCode, keepInInline) {
+        var masked = maskTableHints(stmtCode);
+        var maskedIds = maskContextualIdentifiers(masked.code);
+        var baseFormatted;
+        try {
+            baseFormatted = window.sqlFormatter.format(maskedIds.code, {
+                language: 'tsql',
+                keywordCase: 'upper',
+                functionCase: 'upper',
+                dataTypeCase: 'upper',
+                tabWidth: 4,
+                expressionWidth: keepInInline ? 140 : 50,
+                linesBetweenQueries: 1
+            });
+        } catch (e) {
+            return stmtCode.trim();
+        }
+
+        var lines = baseFormatted.split(/\r?\n/);
+        lines = preNormalizeProceduralAndCteLines(lines);
+        lines = collapseCompactOverClauses(lines);
+        lines = formatRedgateScope(lines, 0);
+        lines = applyProceduralBlockIndentation(lines);
+        var unmaskedIdsText = unmaskContextualIdentifiers(lines.join('\n'), maskedIds);
+        lines = wrapAndFormatInClauses(unmaskedIdsText.split(/\r?\n/), keepInInline);
+
+        return unmaskTableHints(lines.join('\n'), masked.hints).trim();
+    }
+
+    function formatSingleStatementCollapsed(stmtCode) {
+        var masked = maskTableHints(stmtCode);
+        var maskedIds = maskContextualIdentifiers(masked.code);
+        var baseFormatted;
+        try {
+            baseFormatted = window.sqlFormatter.format(maskedIds.code, {
+                language: 'tsql',
+                keywordCase: 'upper',
+                functionCase: 'upper',
+                dataTypeCase: 'upper',
+                tabWidth: 4,
+                expressionWidth: 1000,
+                linesBetweenQueries: 1
+            });
+        } catch (e) {
+            return stmtCode.trim();
+        }
+
+        var lines = baseFormatted.split(/\r?\n/);
+        lines = preNormalizeProceduralAndCteLines(lines);
+
+        var out = [];
+        var currentLine = '';
+        var prevEndsWithComment = false;
+        var prevWasCommentOnly = false;
+        var prevEndsWithCteComma = false;
+        var inBlockComment = false;
+        var parenDepth = 0;
+        var caseDepth = 0;
+        var procDepth = 0;
+
+        var topClauseStartRegex = /^(?:SELECT|FROM|(?:INNER|LEFT|RIGHT|FULL|CROSS)\s+(?:OUTER\s+)?JOIN|JOIN|CROSS\s+APPLY|OUTER\s+APPLY|WHERE|GROUP\s+BY|HAVING|ORDER\s+BY|UNION(?:\s+ALL)?|EXCEPT|INTERSECT|INSERT\s+INTO|VALUES|OUTPUT|RETURN|UPDATE|SET|DELETE|MERGE|USING|WHEN|BEGIN(?:\s+TRY|\s+CATCH)?|ELSE|END(?:\s+TRY|\s+CATCH)?)\b/i;
+
+        function flushLine() {
+            if (currentLine) {
+                out.push(currentLine);
+                currentLine = '';
+            }
+        }
+
+        for (var i = 0; i < lines.length; i++) {
+            var tr = lines[i].trim();
+            if (!tr) continue;
+
+            var isCommentOnly = inBlockComment || /^--/.test(tr) || /^\/\*[\s\S]*\*\/$/.test(tr);
+            if (!inBlockComment && /^\/\*/.test(tr) && tr.indexOf('*/') === -1) {
+                inBlockComment = true;
+                isCommentOnly = true;
+            } else if (inBlockComment && tr.indexOf('*/') !== -1) {
+                inBlockComment = false;
+            }
+
+            var isProcEnd = !isCommentOnly && (parenDepth === 0 && caseDepth === 0 && /^(?:END(?:\s+TRY|\s+CATCH)?\b)/i.test(tr));
+            var isProcBegin = !isCommentOnly && (parenDepth === 0 && caseDepth === 0 && /^BEGIN\b(?!\s+(?:TRAN|TRANSACTION|DISTRIBUTED|DIALOG|CONVERSATION)\b)/i.test(tr));
+
+            if (isProcEnd && procDepth > 0) {
+                procDepth--;
+            }
+
+            var isCteNext = !isCommentOnly && parenDepth === 0 && caseDepth === 0 && prevEndsWithCteComma && /^[a-zA-Z0-9_\[\]"]+(?:\s*\([^)]*\))?\s+AS\s*\(/i.test(tr);
+            var isClauseBreak = (parenDepth === 0 && caseDepth === 0 && topClauseStartRegex.test(tr)) || isCteNext || isCommentOnly;
+
+            var linePrefix = procDepth > 0 ? ' '.repeat(procDepth * 4) : '';
+
+            if (!currentLine) {
+                currentLine = linePrefix + tr;
+            } else if (prevEndsWithComment || prevWasCommentOnly || isClauseBreak) {
+                flushLine();
+                currentLine = linePrefix + tr;
+            } else {
+                var noSpaceBefore = /^[\),;\]]/.test(tr);
+                var noSpaceAfter = /[\(\[]$/.test(currentLine);
+                if (noSpaceBefore || noSpaceAfter) {
+                    currentLine += tr;
+                } else {
+                    currentLine += ' ' + tr;
+                }
+            }
+
+            if (isCommentOnly) {
+                prevEndsWithComment = true;
+                prevWasCommentOnly = true;
+                prevEndsWithCteComma = false;
+                continue;
+            }
+
+            var stats = countTopLevelParensAndCase(tr);
+            parenDepth += stats.parenDelta;
+            if (parenDepth < 0) parenDepth = 0;
+            caseDepth += stats.caseOpens;
+            var remEnds = stats.endTokens;
+            if (isProcEnd && remEnds > 0) remEnds--;
+            while (remEnds > 0 && caseDepth > 0) {
+                caseDepth--;
+                remEnds--;
+            }
+            if (isProcBegin) {
+                procDepth++;
+            }
+
+            prevEndsWithComment = stats.hasTrailingLineComment;
+            prevWasCommentOnly = false;
+            prevEndsWithCteComma = /\),\s*$/.test(tr);
+        }
+
+        flushLine();
+        var formattedText = unmaskTableHints(unmaskContextualIdentifiers(out.join('\n'), maskedIds), masked.hints);
+        return formattedText.trim();
+    }
+
+    function formatMultiBlockSql(code, mode) {
+        if (!code || !code.trim()) return code;
+        var keepInInline = getKeepInInlineSetting();
+        var blocks = (typeof window.splitSqlStatementsForFormatting === 'function')
+            ? window.splitSqlStatementsForFormatting(code)
+            : [{ kind: 'stmt', text: code, leadingComments: [], trailingInlineComment: '', hadBlankBefore: false }];
+
+        if (!blocks || blocks.length === 0) return code;
+
+        var formattedEntries = [];
+        for (var i = 0; i < blocks.length; i++) {
+            var blk = blocks[i];
+            if (blk.kind === 'raw') {
+                formattedEntries.push({
+                    text: blk.text,
+                    kind: 'raw',
+                    hadBlankBefore: false,
+                    isDeclOrSet: false,
+                    hasComments: false
+                });
+                continue;
+            }
+            if (blk.kind === 'go' || blk.kind === 'comment') {
+                formattedEntries.push({
+                    text: blk.text.trimEnd(),
+                    kind: blk.kind,
+                    hadBlankBefore: !!blk.hadBlankBefore,
+                    isDeclOrSet: false,
+                    hasComments: true
+                });
+                continue;
+            }
+
+            var bodyFormatted = (mode === 'collapsed')
+                ? formatSingleStatementCollapsed(blk.text)
+                : formatSingleStatementDefault(blk.text, keepInInline);
+
+            if (blk.trailingInlineComment) {
+                bodyFormatted += ' ' + blk.trailingInlineComment;
+            }
+
+            var fullBlockText = (blk.leadingComments && blk.leadingComments.length > 0)
+                ? (blk.leadingComments.join('\n') + '\n' + bodyFormatted)
+                : bodyFormatted;
+
+            var bodyUpper = bodyFormatted.trim();
+            var isDeclOrSet = /^(?:DECLARE|SET)\b/i.test(bodyUpper) && !/\b(?:SELECT|FROM|BEGIN)\b/i.test(bodyUpper);
+            var isCatchOrElse = /^(?:BEGIN\s+CATCH|ELSE)\b/i.test(bodyUpper);
+
+            formattedEntries.push({
+                text: fullBlockText,
+                kind: 'stmt',
+                hadBlankBefore: !!blk.hadBlankBefore,
+                isDeclOrSet: isDeclOrSet,
+                isCatchOrElse: isCatchOrElse,
+                hasComments: !!(blk.leadingComments && blk.leadingComments.length > 0)
+            });
+        }
+
+        var joined = '';
+        for (var k = 0; k < formattedEntries.length; k++) {
+            var cur = formattedEntries[k];
+            if (k === 0) {
+                joined = cur.text;
+                continue;
+            }
+            var prev = formattedEntries[k - 1];
+            var useSingleNewline =
+                cur.isCatchOrElse ||
+                (prev.kind === 'stmt' && cur.kind === 'stmt' && prev.isDeclOrSet && cur.isDeclOrSet && !cur.hadBlankBefore && !prev.hasComments && !cur.hasComments);
+            joined += (useSingleNewline ? '\n' : '\n\n') + cur.text;
+        }
+
+        return joined;
+    }
+
+    window.formatSqlDefault = (code) => {
+        if (!window.sqlFormatter) {
+            throw new Error("SQL Formatter is not loaded correctly.");
+        }
+        if (!code || !code.trim()) return code;
+        return formatMultiBlockSql(code, 'default');
+    };
+
+    window.formatSqlCollapsed = (code) => {
+        if (!window.sqlFormatter) {
+            throw new Error("SQL Formatter is not loaded correctly.");
+        }
+        if (!code || !code.trim()) return code;
+        return formatMultiBlockSql(code, 'collapsed');
+    };
+})();
 
 window._oldFormatSql = (code) => {
     if (!window.sqlFormatter) {
@@ -556,47 +1817,44 @@ window._oldFormatSql = (code) => {
     });
 };
 
-window.formatSqlEditor = (editorId) => {
+window.formatSqlEditor = (editorOrId) => {
     if (!window.sqlFormatter) {
         throw new Error("SQL Formatter is not loaded correctly.");
     }
-    
-    var editors = monaco.editor.getEditors();
+
     var editor = null;
-    
-    for (var i = 0; i < editors.length; i++) {
-        var e = editors[i];
-        var container = e.getContainerDomNode();
-        if (container && (container.id === editorId || (container.parentElement && container.parentElement.id === editorId) || (container.closest && container.closest('#' + editorId)))) {
-            editor = e;
-            break;
+    if (editorOrId && typeof editorOrId.getModel === 'function') {
+        editor = editorOrId;
+    } else {
+        var editorId = typeof editorOrId === 'string' && editorOrId ? editorOrId : 'query-editor';
+        var editors = monaco.editor.getEditors();
+        for (var i = 0; i < editors.length; i++) {
+            var e = editors[i];
+            var container = e.getContainerDomNode();
+            if (container && (container.id === editorId || (container.parentElement && container.parentElement.id === editorId) || (container.closest && container.closest('#' + editorId)))) {
+                editor = e;
+                break;
+            }
+        }
+        if (!editor && editors.length > 0) {
+            editor = editors[0];
         }
     }
-    
-    if (!editor && editors.length > 0) {
-        editor = editors[0];
-    }
-    
+
     if (!editor) {
         throw new Error("Editor not found.");
     }
-    
+
     var model = editor.getModel();
     var selection = editor.getSelection();
     var hasSelection = selection && !selection.isEmpty();
-    
+
     var codeToFormat = hasSelection ? model.getValueInRange(selection) : editor.getValue();
     if (!codeToFormat || !codeToFormat.trim()) return;
 
     var formatted = window.formatSql(codeToFormat);
-    if (false) var _ignore = window.sqlFormatter.format(codeToFormat, {
-        language: 'tsql',
-        keywordCase: 'upper',
-        linesBetweenQueries: 2
-    });
-    
     var rangeToReplace = hasSelection ? selection : model.getFullModelRange();
-    
+
     editor.pushUndoStop();
     editor.executeEdits('formatter', [{
         range: rangeToReplace,
@@ -673,6 +1931,17 @@ window.getQueryExecutionInput = (editorId) => {
         'COMMIT', 'ROLLBACK', 'SAVE', 'BEGIN'
     ]);
     var blockingPunct = new Set(['.', ',', '(', '=', '+', '-', '/', '<', '>', '!', '%', '&', '|', '^', '~']);
+    var nonStmtSetPrevWords = new Set([
+        'SELECT', 'DISTINCT', 'WHERE', 'AND', 'OR', 'NOT', 'ON', 'HAVING',
+        'GROUP', 'ORDER', 'BY', 'IN', 'LIKE', 'BETWEEN', 'IS', 'AS',
+        'CASE', 'WHEN', 'THEN', 'ELSE', 'FROM', 'JOIN', 'INNER', 'LEFT',
+        'RIGHT', 'FULL', 'CROSS', 'INTO', 'VALUES', 'SET'
+    ]);
+    var nonStmtSetNextWords = new Set([
+        'FROM', 'WHERE', 'AND', 'OR', 'GROUP', 'ORDER', 'HAVING',
+        'ASC', 'DESC', 'UNION', 'INTERSECT', 'EXCEPT', 'AS', 'INTO',
+        'VALUES', 'IN', 'IS', 'LIKE', 'BETWEEN', 'NULL', 'NOT'
+    ]);
 
     function isQueryRunnerEditor(editor) {
         try {
@@ -984,7 +2253,7 @@ window.getQueryExecutionInput = (editorId) => {
         var nextTok = tokens[idx + 1];
         var nextUpper = nextTok ? nextTok.upper : '';
 
-        if (stmt.isDdlModule) {
+        if (stmt.isDdlModule && !stmt.moduleCompleted) {
             return false;
         }
 
@@ -1004,7 +2273,10 @@ window.getQueryExecutionInput = (editorId) => {
         }
 
         if (u === 'WITH') {
-            if (stmt.isDdlView && prevWord === 'AS') return false;
+            if (stmt.isDdlView && prevWord === 'AS') {
+                stmt.awaitingCteMain = true;
+                return false;
+            }
             if (prevWord === 'AS' || prevWord === 'REVOKE' || prevWord === 'GRANT' || prevWord === 'DENY') return false;
             return isCteWithAt(tokens, idx);
         }
@@ -1020,6 +2292,8 @@ window.getQueryExecutionInput = (editorId) => {
             if ((stmt.activeDmlKind === 'UPDATE' || stmt.activeDmlKind === 'MERGE') && !stmt.sawUpdateSet) return false;
             if (stmt.activeDmlKind === 'MERGE' && prevWord === 'UPDATE') return false;
             if (prevWord === 'DELETE' || prevWord === 'UPDATE') return false;
+            if (nonStmtSetPrevWords.has(prevWord)) return false;
+            if (!nextTok || (nextTok.kind !== 'word' && nextTok.kind !== 'ident') || nonStmtSetNextWords.has(nextUpper)) return false;
             return true;
         }
 
@@ -1102,6 +2376,11 @@ window.getQueryExecutionInput = (editorId) => {
                 expectingInsertSource: (u === 'INSERT'),
                 isDdlModule: isDdlModule,
                 isDdlView: isDdlView,
+                seenModuleAs: false,
+                moduleBodyMode: '',
+                awaitingCatchAfterTry: false,
+                finishingCatchOnWord: false,
+                moduleCompleted: false,
                 seenViewSelect: false,
                 sawUpdateSet: false,
                 isIfOrWhile: (u === 'IF' || u === 'WHILE'),
@@ -1126,7 +2405,7 @@ window.getQueryExecutionInput = (editorId) => {
                 if (currentStmt) {
                     currentStmt.endLineNumber = tok.endLine;
                     currentStmt.endColumn = tok.endCol;
-                    if (parenDepth === 0 && controlStack.length === 0 && !currentStmt.isDdlModule) {
+                    if (parenDepth === 0 && controlStack.length === 0 && (!currentStmt.isDdlModule || currentStmt.moduleCompleted)) {
                         pushStatement();
                         prevWord = '';
                         prevPrevWord = '';
@@ -1161,12 +2440,41 @@ window.getQueryExecutionInput = (editorId) => {
             }
 
             if (tok.kind === 'punct') {
-                if (tok.upper === '(') parenDepth++;
-                else if (tok.upper === ')' && parenDepth > 0) parenDepth--;
+                if (tok.upper === '(') {
+                    if (parenDepth === 0 && controlStack.length === 0 && currentStmt.isDdlModule &&
+                        currentStmt.seenModuleAs && currentStmt.moduleBodyMode === '' && prevWord === 'RETURN') {
+                        currentStmt.moduleBodyMode = 'return_paren';
+                    }
+                    parenDepth++;
+                } else if (tok.upper === ')' && parenDepth > 0) {
+                    parenDepth--;
+                    if (parenDepth === 0 && controlStack.length === 0 && currentStmt.isDdlModule &&
+                        currentStmt.moduleBodyMode === 'return_paren') {
+                        currentStmt.moduleCompleted = true;
+                    }
+                }
                 prevPunct = tok.upper;
             } else if (tok.kind === 'word') {
                 var w = tok.upper;
                 var nextW = tokens[idx + 1] ? tokens[idx + 1].upper : '';
+
+                if (currentStmt.isDdlModule && currentStmt.finishingCatchOnWord) {
+                    currentStmt.finishingCatchOnWord = false;
+                    if (w === 'CATCH' && parenDepth === 0 && controlStack.length === 0) {
+                        currentStmt.moduleCompleted = true;
+                    }
+                } else if (currentStmt.isDdlModule && !currentStmt.seenModuleAs && parenDepth === 0 && controlStack.length === 0) {
+                    if (w === 'AS' && prevWord !== 'EXECUTE' && prevWord !== 'EXEC') {
+                        currentStmt.seenModuleAs = true;
+                    }
+                } else if (currentStmt.isDdlModule && currentStmt.seenModuleAs && currentStmt.moduleBodyMode === '' && parenDepth === 0 && controlStack.length === 0) {
+                    if (w === 'BEGIN') {
+                        var isModuleBeginTran = (nextW === 'TRAN' || nextW === 'TRANSACTION' || nextW === 'DISTRIBUTED' || nextW === 'DIALOG' || nextW === 'CONVERSATION');
+                        currentStmt.moduleBodyMode = isModuleBeginTran ? 'other' : 'begin';
+                    } else if (w !== 'RETURN') {
+                        currentStmt.moduleBodyMode = 'other';
+                    }
+                }
 
                 if (w === 'CASE') {
                     controlStack.push('CASE');
@@ -1174,6 +2482,9 @@ window.getQueryExecutionInput = (editorId) => {
                     var isBeginTran = (nextW === 'TRAN' || nextW === 'TRANSACTION' || nextW === 'DISTRIBUTED' || nextW === 'DIALOG' || nextW === 'CONVERSATION');
                     if (!isBeginTran) {
                         controlStack.push('BEGIN');
+                        if (currentStmt.isDdlModule && currentStmt.awaitingCatchAfterTry) {
+                            currentStmt.awaitingCatchAfterTry = false;
+                        }
                     }
                     if (currentStmt.isIfOrWhile && currentStmt.awaitingBody && parenDepth === 0) {
                         currentStmt.awaitingBody = false;
@@ -1181,6 +2492,15 @@ window.getQueryExecutionInput = (editorId) => {
                 } else if (w === 'END') {
                     if (controlStack.length > 0) {
                         controlStack.pop();
+                    }
+                    if (currentStmt.isDdlModule && currentStmt.moduleBodyMode === 'begin' && parenDepth === 0 && controlStack.length === 0) {
+                        if (nextW === 'TRY') {
+                            currentStmt.awaitingCatchAfterTry = true;
+                        } else if (nextW === 'CATCH') {
+                            currentStmt.finishingCatchOnWord = true;
+                        } else if (nextW !== 'ELSE') {
+                            currentStmt.moduleCompleted = true;
+                        }
                     }
                 } else if (parenDepth === 0 && controlStack.length === 0) {
                     if (currentStmt.isIfOrWhile && currentStmt.awaitingBody && topLevelStarters.has(w) && w !== currentStmt.root) {
@@ -1277,6 +2597,160 @@ window.getQueryExecutionInput = (editorId) => {
     }
 
     window.parseSqlStatementsForExecution = parseSqlStatementsForExecution;
+
+    window.splitSqlStatementsForFormatting = function (code) {
+        if (!code || !code.trim()) return [];
+        var lines = code.split(/\r?\n/);
+        var model = {
+            getLineCount: function () { return lines.length; },
+            getLineContent: function (ln) { return lines[ln - 1] || ''; }
+        };
+
+        var statements = parseSqlStatementsForExecution(model);
+        if (!statements || statements.length === 0) {
+            return [{ kind: 'raw', text: code, leadingComments: [], hadBlankBefore: false }];
+        }
+
+        function sliceLinesRange(sl, sc, el, ec) {
+            if (sl > el || (sl === el && sc >= ec)) return '';
+            if (sl === el) {
+                return (lines[sl - 1] || '').slice(sc - 1, ec - 1);
+            }
+            var parts = [];
+            for (var ln = sl; ln <= el; ln++) {
+                var lnStr = lines[ln - 1] || '';
+                if (ln === sl) parts.push(lnStr.slice(sc - 1));
+                else if (ln === el) parts.push(lnStr.slice(0, ec - 1));
+                else parts.push(lnStr);
+            }
+            return parts.join('\n');
+        }
+
+        function splitGapItems(gapText, stripLeadingTail, stripTrailingLineBreak) {
+            if (!gapText) return { items: [], trailingBlank: false };
+            var gLines = gapText.split(/\r?\n/);
+            if (stripLeadingTail && gLines.length > 0 && !gLines[0].trim()) {
+                gLines.shift();
+            }
+            if (stripTrailingLineBreak && gLines.length > 0 && gLines[gLines.length - 1] === '') {
+                gLines.pop();
+            }
+            var items = [];
+            var commentBuf = [];
+            var pendingBlank = false;
+            var inBlockCmt = false;
+
+            function flushCommentBuf(trailingBlankAfterBuf) {
+                if (commentBuf.length === 0) return;
+                items.push({
+                    kind: 'comment',
+                    text: commentBuf.join('\n'),
+                    hadBlankBefore: items.length === 0 ? pendingBlank : false,
+                    followedByBlank: trailingBlankAfterBuf
+                });
+                commentBuf = [];
+                pendingBlank = false;
+            }
+
+            for (var gi = 0; gi < gLines.length; gi++) {
+                var rawLine = gLines[gi];
+                var tr = rawLine.trim();
+
+                if (inBlockCmt) {
+                    commentBuf.push(rawLine.trimEnd());
+                    if (tr.indexOf('*/') >= 0) {
+                        inBlockCmt = false;
+                    }
+                    continue;
+                }
+
+                if (!tr) {
+                    if (commentBuf.length > 0) {
+                        flushCommentBuf(true);
+                    }
+                    pendingBlank = true;
+                    continue;
+                }
+
+                var goMatch = tr.match(/^(GO(?:\s+\d+)?)(\s*(?:--.*)?)?$/i);
+                if (goMatch) {
+                    flushCommentBuf(pendingBlank);
+                    var goText = 'GO' + goMatch[1].slice(2).replace(/\s+/g, ' ') + (goMatch[2] ? goMatch[2] : '');
+                    items.push({ kind: 'go', text: goText.trim(), hadBlankBefore: true });
+                    pendingBlank = false;
+                    continue;
+                }
+
+                commentBuf.push(rawLine.trimEnd());
+                if (tr.indexOf('/*') === 0 && tr.indexOf('*/') < 0) {
+                    inBlockCmt = true;
+                }
+            }
+
+            flushCommentBuf(false);
+            return { items: items, trailingBlank: pendingBlank };
+        }
+
+        var output = [];
+        var cursorLine = 1;
+        var cursorCol = 1;
+
+        for (var idx = 0; idx < statements.length; idx++) {
+            var st = statements[idx];
+            var gapText = sliceLinesRange(cursorLine, cursorCol, st.startLineNumber, st.startColumn);
+            var parsedGap = splitGapItems(gapText, cursorCol > 1, st.startColumn === 1);
+            var leadingComments = [];
+            var hadBlankBeforeStmt = parsedGap.trailingBlank;
+
+            for (var g = 0; g < parsedGap.items.length; g++) {
+                var gItem = parsedGap.items[g];
+                var isLastBeforeStmt = (g === parsedGap.items.length - 1);
+                if (isLastBeforeStmt && gItem.kind === 'comment' && !gItem.followedByBlank) {
+                    leadingComments = gItem.text.split(/\r?\n/);
+                    hadBlankBeforeStmt = gItem.hadBlankBefore;
+                } else {
+                    output.push(gItem);
+                }
+            }
+
+            var endLine = st.endLineNumber;
+            var endCol = st.endColumn;
+            var trailingInlineComment = '';
+            var sharesEndLineWithNext = (idx + 1 < statements.length && statements[idx + 1].startLineNumber === endLine);
+            if (!sharesEndLineWithNext) {
+                var tailOnEndLine = (lines[endLine - 1] || '').slice(endCol - 1);
+                var tailTrim = tailOnEndLine.trim();
+                if (tailTrim && (/^--/.test(tailTrim) || (/^\/\*[\s\S]*\*\/$/.test(tailTrim)))) {
+                    trailingInlineComment = tailTrim;
+                    cursorLine = endLine + 1;
+                    cursorCol = 1;
+                } else {
+                    cursorLine = endLine;
+                    cursorCol = endCol;
+                }
+            } else {
+                cursorLine = endLine;
+                cursorCol = endCol;
+            }
+
+            var stmtText = sliceLinesRange(st.startLineNumber, st.startColumn, endLine, endCol);
+            output.push({
+                kind: 'stmt',
+                text: stmtText,
+                leadingComments: leadingComments,
+                trailingInlineComment: trailingInlineComment,
+                hadBlankBefore: hadBlankBeforeStmt
+            });
+        }
+
+        var eofGap = sliceLinesRange(cursorLine, cursorCol, lines.length, (lines[lines.length - 1] || '').length + 1);
+        var eofParsed = splitGapItems(eofGap, cursorCol > 1, false);
+        for (var eg = 0; eg < eofParsed.items.length; eg++) {
+            output.push(eofParsed.items[eg]);
+        }
+
+        return output;
+    };
 
     window.getQueryBlockExecutionInput = function (editorOrId) {
         try {
@@ -1432,6 +2906,39 @@ window.updateSqlSnippets = (snippets) => {
     window.sqlSnippets = snippets || [];
 };
 
+window.ensureSqlFormattingProviderRegistered = function () {
+    if (window.sqlFormattingProviderRegistered) return;
+    if (typeof monaco === 'undefined' || !monaco.languages) return;
+    window.sqlFormattingProviderRegistered = true;
+
+    if (typeof monaco.languages.registerDocumentFormattingEditProvider === 'function') {
+        monaco.languages.registerDocumentFormattingEditProvider('sql', {
+            provideDocumentFormattingEdits: function (model) {
+                var fullText = model.getValue();
+                if (!fullText || !fullText.trim()) return [];
+                var formatted = window.formatSql(fullText);
+                return [{
+                    range: model.getFullModelRange(),
+                    text: formatted
+                }];
+            }
+        });
+    }
+    if (typeof monaco.languages.registerDocumentRangeFormattingEditProvider === 'function') {
+        monaco.languages.registerDocumentRangeFormattingEditProvider('sql', {
+            provideDocumentRangeFormattingEdits: function (model, range) {
+                var selText = model.getValueInRange(range);
+                if (!selText || !selText.trim()) return [];
+                var formatted = window.formatSql(selText);
+                return [{
+                    range: range,
+                    text: formatted
+                }];
+            }
+        });
+    }
+};
+
 window.registerSqlAutocomplete = (tables, views, columns, sps, functions, dotNetHelper) => {
     if (functions && typeof functions.invokeMethodAsync === 'function') {
         dotNetHelper = functions;
@@ -1446,6 +2953,7 @@ window.registerSqlAutocomplete = (tables, views, columns, sps, functions, dotNet
     }
 
     window.sqlAutocompleteRegistered = true;
+    window.ensureSqlFormattingProviderRegistered();
 
     var systemProcedures = [
         {
@@ -3859,6 +5367,9 @@ window.registerSqlAutocomplete = (tables, views, columns, sps, functions, dotNet
         window.setupEditorInstance = function(editor) {
             if (!editor) return;
 
+            if (window.ensureSqlFormattingProviderRegistered) {
+                window.ensureSqlFormattingProviderRegistered();
+            }
             if (window.attachQueryBlockExecutor) {
                 window.attachQueryBlockExecutor(editor);
             }
@@ -3963,6 +5474,32 @@ window.registerSqlAutocomplete = (tables, views, columns, sps, functions, dotNet
                         contextMenuOrder: 2,
                         run: function(ed) {
                             ed.trigger('keyboard', 'editor.action.commentLine', null);
+                        }
+                    });
+                } catch (e) { }
+            }
+
+            // Format SQL in context menu & keyboard chords (SSMS Ctrl+K,Ctrl+D & Redgate Ctrl+K,Ctrl+Y)
+            if (!editor.getAction('format-sql-action')) {
+                try {
+                    editor.addAction({
+                        id: 'format-sql-action',
+                        label: 'Format SQL (Ctrl+K, Ctrl+D)',
+                        keybindings: [
+                            monaco.KeyMod.chord(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyK, monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyD),
+                            monaco.KeyMod.chord(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyK, monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyY)
+                        ],
+                        contextMenuGroupId: '1_modification',
+                        contextMenuOrder: 3,
+                        run: function(ed) {
+                            try {
+                                var model = ed.getModel();
+                                if (model && model.getLanguageId() === 'sql') {
+                                    window.formatSqlEditor(ed);
+                                } else {
+                                    ed.trigger('keyboard', 'editor.action.formatDocument', null);
+                                }
+                            } catch (err) { }
                         }
                     });
                 } catch (e) { }

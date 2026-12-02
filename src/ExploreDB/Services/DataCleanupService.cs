@@ -27,6 +27,34 @@ public class CleanupTableItem
     public List<string> DependentChildren { get; set; } = new();
 }
 
+public class CleanupCycleLoop
+{
+    public List<string> Tables { get; set; } = new();
+    public bool IsMutual { get; set; }
+
+    public string FormattedChain
+    {
+        get
+        {
+            if (Tables.Count == 0) return string.Empty;
+            var names = Tables.Select(t => t.Replace("[", "").Replace("]", "")).ToList();
+            if (IsMutual && names.Count == 2)
+            {
+                return $"{names[0]} <-> {names[1]}";
+            }
+            return string.Join(" -> ", names) + " -> " + names[0];
+        }
+    }
+}
+
+public class CleanupNotice
+{
+    public string Severity { get; set; } = "info"; // "warning" | "info"
+    public string Title { get; set; } = string.Empty;
+    public string Message { get; set; } = string.Empty;
+    public List<string> Items { get; set; } = new();
+}
+
 public class CleanupPlanStep
 {
     public int StepNumber { get; set; }
@@ -39,6 +67,8 @@ public class CleanupPlanStep
     public List<string> ReferencedBy { get; set; } = new();
     public bool HasSelfReference { get; set; } = false;
     public bool IsInCycle { get; set; } = false;
+    public List<string> CyclePartners { get; set; } = new();
+    public string CycleLoopSummary { get; set; } = string.Empty;
     public string Explanation { get; set; } = string.Empty;
     public bool IsAutoSelected { get; set; } = false;
     public string AutoSelectedReason { get; set; } = string.Empty;
@@ -50,6 +80,9 @@ public class CleanupPlanResult
     public List<CleanupPlanStep> Steps { get; set; } = new();
     public bool HasCycles { get; set; } = false;
     public List<string> CycleTables { get; set; } = new();
+    public List<CleanupCycleLoop> CycleLoops { get; set; } = new();
+    public List<string> SelfReferencingTables { get; set; } = new();
+    public List<CleanupNotice> Notices { get; set; } = new();
     public long TotalEstimatedRows { get; set; } = 0;
     public int TotalTables => Steps.Count;
     public string DatabaseName { get; set; } = string.Empty;
@@ -203,16 +236,13 @@ public class DataCleanupService
         // Build in-scope graph:
         // A child table C has a foreign key to parent table P.
         // For DELETION: C MUST be deleted BEFORE P.
-        // Therefore, table P depends on C being deleted first.
-        // P has prerequisites = all selected children C that reference P.
-        var prerequisitesCount = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        // Therefore, edge C -> P means P depends on C being deleted first.
         var parentsOf = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
         var childrenOf = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
         var selfReferencing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var full in selectedSet)
         {
-            prerequisitesCount[full] = 0;
             parentsOf[full] = new List<string>();
             childrenOf[full] = new List<string>();
         }
@@ -221,63 +251,112 @@ public class DataCleanupService
         {
             var childFull = item.FullName;
 
-            foreach (var parentFull in item.ReferencedParents)
+            foreach (var parentFull in item.ReferencedParents.Distinct(StringComparer.OrdinalIgnoreCase))
             {
                 if (string.Equals(childFull, parentFull, StringComparison.OrdinalIgnoreCase))
                 {
                     selfReferencing.Add(childFull);
-                    continue; // Skip self-reference from in-degree count to avoid self-locking
+                    continue; // Self-reference handled separately from multi-table cycle detection
                 }
 
-                if (selectedSet.Contains(parentFull))
+                if (tableDict.TryGetValue(parentFull, out var canonicalParent))
                 {
-                    // parentFull cannot be deleted until childFull is deleted
-                    prerequisitesCount[parentFull]++;
-                    parentsOf[childFull].Add(parentFull);
-                    childrenOf[parentFull].Add(childFull);
+                    parentsOf[childFull].Add(canonicalParent.FullName);
+                    childrenOf[canonicalParent.FullName].Add(childFull);
                 }
             }
         }
 
-        // Kahn's Algorithm:
-        // Queue all tables with prerequisitesCount == 0 (Leaf tables: no children waiting to be deleted)
-        var queue = new Queue<string>();
-        foreach (var full in selectedSet)
+        // Compute Strongly Connected Components (Tarjan) so only true circular loops
+        // (SCCs with 2+ tables) are flagged as cycles, not ancestor tables downstream of a cycle.
+        var sccs = FindStronglyConnectedComponents(selectedSet, parentsOf);
+        var nodeToScc = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < sccs.Count; i++)
         {
-            if (prerequisitesCount[full] == 0)
+            sccs[i].Sort(StringComparer.OrdinalIgnoreCase);
+            foreach (var node in sccs[i])
             {
-                queue.Enqueue(full);
+                nodeToScc[node] = i;
             }
         }
 
-        var orderedFullNames = new List<string>();
-        while (queue.Count > 0)
-        {
-            var current = queue.Dequeue();
-            orderedFullNames.Add(current);
+        var cyclicSccIndices = new HashSet<int>();
+        var cyclicNodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-            // current is now deleted. For each parent that depended on current:
-            foreach (var parent in parentsOf[current])
+        for (int i = 0; i < sccs.Count; i++)
+        {
+            if (sccs[i].Count > 1)
             {
-                prerequisitesCount[parent]--;
-                if (prerequisitesCount[parent] == 0)
+                cyclicSccIndices.Add(i);
+                foreach (var node in sccs[i])
                 {
-                    queue.Enqueue(parent);
+                    cyclicNodes.Add(node);
                 }
+                plan.CycleLoops.AddRange(ExtractCycleLoops(sccs[i], parentsOf));
             }
         }
 
-        // Check if there are cycles
-        if (orderedFullNames.Count < selectedSet.Count)
+        if (cyclicNodes.Count > 0)
         {
             plan.HasCycles = true;
-            var remaining = selectedSet.Where(t => !orderedFullNames.Contains(t, StringComparer.OrdinalIgnoreCase)).ToList();
-            plan.CycleTables = remaining;
+            plan.CycleTables = cyclicNodes.OrderBy(t => t, StringComparer.OrdinalIgnoreCase).ToList();
+        }
 
-            // Append remaining cycle tables to the plan
-            foreach (var r in remaining)
+        plan.SelfReferencingTables = selfReferencing
+            .OrderBy(t => t, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        // Build condensation DAG of SCCs and run topological sort (child SCC -> parent SCC)
+        var sccEdges = new List<HashSet<int>>(sccs.Count);
+        var sccInDegree = new int[sccs.Count];
+        for (int i = 0; i < sccs.Count; i++)
+        {
+            sccEdges.Add(new HashSet<int>());
+        }
+
+        foreach (var child in selectedSet)
+        {
+            int childScc = nodeToScc[child];
+            foreach (var parent in parentsOf[child])
             {
-                orderedFullNames.Add(r);
+                int parentScc = nodeToScc[parent];
+                if (childScc != parentScc && sccEdges[childScc].Add(parentScc))
+                {
+                    sccInDegree[parentScc]++;
+                }
+            }
+        }
+
+        var readySccs = new SortedSet<(string Key, int Index)>(
+            Comparer<(string Key, int Index)>.Create((a, b) =>
+            {
+                int cmp = StringComparer.OrdinalIgnoreCase.Compare(a.Key, b.Key);
+                return cmp != 0 ? cmp : a.Index.CompareTo(b.Index);
+            }));
+
+        for (int i = 0; i < sccs.Count; i++)
+        {
+            if (sccInDegree[i] == 0)
+            {
+                readySccs.Add((sccs[i][0], i));
+            }
+        }
+
+        var orderedFullNames = new List<string>(selectedSet.Count);
+        while (readySccs.Count > 0)
+        {
+            var current = readySccs.Min;
+            readySccs.Remove(current);
+
+            orderedFullNames.AddRange(sccs[current.Index]);
+
+            foreach (var parentScc in sccEdges[current.Index])
+            {
+                sccInDegree[parentScc]--;
+                if (sccInDegree[parentScc] == 0)
+                {
+                    readySccs.Add((sccs[parentScc][0], parentScc));
+                }
             }
         }
 
@@ -290,10 +369,33 @@ public class DataCleanupService
             var item = tableDict[full];
             totalRows += item.EstimatedRows;
 
-            var inScopeParents = parentsOf[full].Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-            var inScopeChildren = childrenOf[full].Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            var inScopeParents = parentsOf[full]
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(t => t, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            var inScopeChildren = childrenOf[full]
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(t => t, StringComparer.OrdinalIgnoreCase)
+                .ToList();
             bool hasSelfRef = selfReferencing.Contains(full);
-            bool inCycle = plan.CycleTables.Contains(full, StringComparer.OrdinalIgnoreCase);
+            bool inCycle = cyclicNodes.Contains(full);
+
+            var cyclePartners = new List<string>();
+            string cycleLoopSummary = string.Empty;
+
+            if (inCycle)
+            {
+                int sccIdx = nodeToScc[full];
+                cyclePartners = sccs[sccIdx]
+                    .Where(n => !string.Equals(n, full, StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+
+                var loopsForTable = plan.CycleLoops
+                    .Where(l => l.Tables.Contains(full, StringComparer.OrdinalIgnoreCase))
+                    .Select(l => l.FormattedChain)
+                    .ToList();
+                cycleLoopSummary = string.Join("; ", loopsForTable);
+            }
 
             string level;
             string explanation;
@@ -301,7 +403,24 @@ public class DataCleanupService
             if (inCycle)
             {
                 level = "Circular Dependency";
-                explanation = "Part of a circular foreign key loop. Constraint disabling is required.";
+                var loopDetail = !string.IsNullOrEmpty(cycleLoopSummary)
+                    ? cycleLoopSummary
+                    : string.Join(", ", cyclePartners.Select(FormatDisplayName));
+
+                explanation = $"Circular FK loop ({loopDetail}). Constraint disabling is required.";
+
+                var cyclePartnerSet = new HashSet<string>(cyclePartners, StringComparer.OrdinalIgnoreCase);
+                var nonCycleChildren = inScopeChildren.Where(c => !cyclePartnerSet.Contains(c)).ToList();
+                var nonCycleParents = inScopeParents.Where(p => !cyclePartnerSet.Contains(p)).ToList();
+
+                if (nonCycleChildren.Count > 0)
+                {
+                    explanation += $" Deleted after child(ren): {string.Join(", ", nonCycleChildren.Select(FormatDisplayName))}.";
+                }
+                if (nonCycleParents.Count > 0)
+                {
+                    explanation += $" Deleted before parent(s): {string.Join(", ", nonCycleParents.Select(FormatDisplayName))}.";
+                }
             }
             else if (inScopeChildren.Count == 0 && inScopeParents.Count == 0)
             {
@@ -312,18 +431,18 @@ public class DataCleanupService
             {
                 level = "Leaf Table";
                 explanation = inScopeParents.Count > 0
-                    ? $"Safe to delete first. References parent: {string.Join(", ", inScopeParents)}."
+                    ? $"Safe to delete first. References parent: {string.Join(", ", inScopeParents.Select(FormatDisplayName))}."
                     : "Safe to delete first (no children depend on it).";
             }
             else if (inScopeParents.Count == 0)
             {
                 level = "Root Table";
-                explanation = $"Root parent table. Deleted after dependent children: {string.Join(", ", inScopeChildren)}.";
+                explanation = $"Root parent table. Deleted after dependent children: {string.Join(", ", inScopeChildren.Select(FormatDisplayName))}.";
             }
             else
             {
                 level = "Intermediate Table";
-                explanation = $"Deleted after children ({string.Join(", ", inScopeChildren)}), before parent ({string.Join(", ", inScopeParents)}).";
+                explanation = $"Deleted after children ({string.Join(", ", inScopeChildren.Select(FormatDisplayName))}), before parent ({string.Join(", ", inScopeParents.Select(FormatDisplayName))}).";
             }
 
             if (hasSelfRef)
@@ -342,6 +461,8 @@ public class DataCleanupService
                 ReferencedBy = inScopeChildren,
                 HasSelfReference = hasSelfRef,
                 IsInCycle = inCycle,
+                CyclePartners = cyclePartners,
+                CycleLoopSummary = cycleLoopSummary,
                 Explanation = explanation,
                 IsAutoSelected = item.IsAutoSelected,
                 AutoSelectedReason = item.AutoSelectedReason,
@@ -350,8 +471,237 @@ public class DataCleanupService
         }
 
         plan.TotalEstimatedRows = totalRows;
+        plan.Notices = BuildPlanNotices(plan);
         return plan;
     }
+
+    private static List<List<string>> FindStronglyConnectedComponents(
+        IEnumerable<string> nodes,
+        IReadOnlyDictionary<string, List<string>> edges)
+    {
+        var index = 0;
+        var indices = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var lowLink = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var onStack = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var stack = new Stack<string>();
+        var sccs = new List<List<string>>();
+
+        void StrongConnect(string v)
+        {
+            indices[v] = index;
+            lowLink[v] = index;
+            index++;
+            stack.Push(v);
+            onStack.Add(v);
+
+            if (edges.TryGetValue(v, out var neighbors))
+            {
+                foreach (var w in neighbors)
+                {
+                    if (!indices.ContainsKey(w))
+                    {
+                        StrongConnect(w);
+                        lowLink[v] = Math.Min(lowLink[v], lowLink[w]);
+                    }
+                    else if (onStack.Contains(w))
+                    {
+                        lowLink[v] = Math.Min(lowLink[v], indices[w]);
+                    }
+                }
+            }
+
+            if (lowLink[v] == indices[v])
+            {
+                var component = new List<string>();
+                while (true)
+                {
+                    var w = stack.Pop();
+                    onStack.Remove(w);
+                    component.Add(w);
+                    if (string.Equals(w, v, StringComparison.OrdinalIgnoreCase))
+                    {
+                        break;
+                    }
+                }
+                sccs.Add(component);
+            }
+        }
+
+        foreach (var node in nodes.OrderBy(n => n, StringComparer.OrdinalIgnoreCase))
+        {
+            if (!indices.ContainsKey(node))
+            {
+                StrongConnect(node);
+            }
+        }
+
+        return sccs;
+    }
+
+    private static List<CleanupCycleLoop> ExtractCycleLoops(
+        List<string> sccNodes,
+        IReadOnlyDictionary<string, List<string>> parentsOf)
+    {
+        var loops = new List<CleanupCycleLoop>();
+        var sccSet = new HashSet<string>(sccNodes, StringComparer.OrdinalIgnoreCase);
+        var coveredEdges = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        static string EdgeKey(string from, string to) => $"{from}|{to}";
+
+        // 1. Capture direct mutual pairs (A <-> B) cleanly first
+        foreach (var u in sccNodes)
+        {
+            if (!parentsOf.TryGetValue(u, out var uParents)) continue;
+            foreach (var v in uParents.OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
+            {
+                if (!sccSet.Contains(v)) continue;
+                if (StringComparer.OrdinalIgnoreCase.Compare(u, v) >= 0) continue;
+
+                if (parentsOf.TryGetValue(v, out var vParents) &&
+                    vParents.Contains(u, StringComparer.OrdinalIgnoreCase))
+                {
+                    loops.Add(new CleanupCycleLoop
+                    {
+                        Tables = new List<string> { u, v },
+                        IsMutual = true
+                    });
+                    coveredEdges.Add(EdgeKey(u, v));
+                    coveredEdges.Add(EdgeKey(v, u));
+                }
+            }
+        }
+
+        // 2. Capture any remaining directed cycles (e.g. A -> B -> C -> A)
+        foreach (var u in sccNodes)
+        {
+            if (!parentsOf.TryGetValue(u, out var uParents)) continue;
+            foreach (var v in uParents.OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
+            {
+                if (!sccSet.Contains(v) || coveredEdges.Contains(EdgeKey(u, v)))
+                {
+                    continue;
+                }
+
+                var returnPath = FindShortestDirectedPath(v, u, sccSet, parentsOf);
+                if (returnPath != null && returnPath.Count >= 2)
+                {
+                    // returnPath starts with v and ends with u; build distinct loop starting at u
+                    var cycleTables = new List<string> { u };
+                    for (int i = 0; i < returnPath.Count - 1; i++)
+                    {
+                        cycleTables.Add(returnPath[i]);
+                    }
+
+                    for (int i = 0; i < cycleTables.Count; i++)
+                    {
+                        var from = cycleTables[i];
+                        var to = cycleTables[(i + 1) % cycleTables.Count];
+                        coveredEdges.Add(EdgeKey(from, to));
+                    }
+
+                    loops.Add(new CleanupCycleLoop
+                    {
+                        Tables = cycleTables,
+                        IsMutual = cycleTables.Count == 2
+                    });
+                }
+            }
+        }
+
+        return loops;
+    }
+
+    private static List<string>? FindShortestDirectedPath(
+        string start,
+        string target,
+        HashSet<string> allowedNodes,
+        IReadOnlyDictionary<string, List<string>> edges)
+    {
+        var queue = new Queue<string>();
+        var parentMap = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+        {
+            [start] = null
+        };
+        queue.Enqueue(start);
+
+        while (queue.Count > 0)
+        {
+            var current = queue.Dequeue();
+            if (string.Equals(current, target, StringComparison.OrdinalIgnoreCase))
+            {
+                var path = new List<string>();
+                string? step = current;
+                while (step != null)
+                {
+                    path.Add(step);
+                    parentMap.TryGetValue(step, out step);
+                }
+                path.Reverse();
+                return path;
+            }
+
+            if (!edges.TryGetValue(current, out var neighbors)) continue;
+            foreach (var next in neighbors.OrderBy(x => x, StringComparer.OrdinalIgnoreCase))
+            {
+                if (!allowedNodes.Contains(next) || parentMap.ContainsKey(next))
+                {
+                    continue;
+                }
+
+                parentMap[next] = current;
+                queue.Enqueue(next);
+            }
+        }
+
+        return null;
+    }
+
+    private static List<CleanupNotice> BuildPlanNotices(CleanupPlanResult plan)
+    {
+        var notices = new List<CleanupNotice>();
+
+        if (plan.HasCycles)
+        {
+            notices.Add(new CleanupNotice
+            {
+                Severity = "warning",
+                Title = "Circular Foreign Key Loop Detected",
+                Message = "One or more tables reference each other circularly. Foreign key constraints will be temporarily disabled and re-enabled with verification during execution.",
+                Items = plan.CycleLoops.Count > 0
+                    ? plan.CycleLoops.Select(l => l.FormattedChain).ToList()
+                    : plan.CycleTables.Select(FormatDisplayName).ToList()
+            });
+        }
+
+        if (plan.Strategy == CleanupStrategy.Topological && plan.HasCycles)
+        {
+            notices.Add(new CleanupNotice
+            {
+                Severity = "info",
+                Title = "Constraint Disabling Auto-Enabled",
+                Message = "Topological Sort was selected, but circular dependencies prevent pure constraint-free deletion. The generated SQL script automatically disables and re-enables constraints."
+            });
+        }
+
+        if (plan.SelfReferencingTables.Count > 0)
+        {
+            bool constraintsDisabled = plan.Strategy == CleanupStrategy.ConstraintDisabling || plan.HasCycles;
+            notices.Add(new CleanupNotice
+            {
+                Severity = constraintsDisabled ? "info" : "warning",
+                Title = "Self-Referencing Foreign Keys Detected",
+                Message = constraintsDisabled
+                    ? "These tables contain self-referencing foreign keys and are protected automatically because constraints are temporarily disabled during execution."
+                    : "These tables reference themselves. In Topological Sort mode without disabling constraints, bulk DELETE may fail if rows reference non-null parent rows unless ON DELETE CASCADE is configured or Constraint Disabling is used.",
+                Items = plan.SelfReferencingTables.Select(FormatDisplayName).ToList()
+            });
+        }
+
+        return notices;
+    }
+
+    private static string FormatDisplayName(string fullName)
+        => fullName.Replace("[", "").Replace("]", "");
 
     /// <summary>
     /// Generates a production-ready, transactional T-SQL cleanup script.
@@ -361,6 +711,8 @@ public class DataCleanupService
         var sb = new StringBuilder();
         var timestamp = plan.GeneratedAt.ToString("yyyy-MM-dd HH:mm:ss");
         var dbName = string.IsNullOrWhiteSpace(plan.DatabaseName) ? "Current Database" : plan.DatabaseName;
+        var notices = plan.Notices.Count > 0 ? plan.Notices : BuildPlanNotices(plan);
+        bool usesConstraintDisabling = plan.Strategy == CleanupStrategy.ConstraintDisabling || plan.HasCycles;
 
         sb.AppendLine("-- =============================================================================");
         sb.AppendLine($"-- Database Table Cleanup Script");
@@ -368,8 +720,21 @@ public class DataCleanupService
         sb.AppendLine($"-- Generated At    : {timestamp}");
         sb.AppendLine($"-- Total Tables    : {plan.TotalTables}");
         sb.AppendLine($"-- Estimated Rows  : {plan.TotalEstimatedRows:N0}");
-        sb.AppendLine($"-- Strategy        : {(plan.Strategy == CleanupStrategy.ConstraintDisabling ? "Disable Constraints -> DELETE -> Re-enable WITH CHECK" : "Topological Sort (Child-to-Parent Order)")}");
+        sb.AppendLine($"-- Strategy        : {(usesConstraintDisabling ? "Disable Constraints -> DELETE -> Re-enable WITH CHECK" : "Topological Sort (Child-to-Parent Order)")}");
         sb.AppendLine($"-- Reseed Identity : {(plan.ReseedIdentities ? "Enabled (Reseed to 0)" : "Disabled")}");
+        if (notices.Count > 0)
+        {
+            sb.AppendLine("-- -----------------------------------------------------------------------------");
+            sb.AppendLine("-- Notices & Warnings:");
+            foreach (var notice in notices)
+            {
+                sb.AppendLine($"-- [{notice.Severity.ToUpperInvariant()}] {notice.Title}: {notice.Message}");
+                foreach (var item in notice.Items)
+                {
+                    sb.AppendLine($"--     * {item}");
+                }
+            }
+        }
         sb.AppendLine("-- =============================================================================");
         sb.AppendLine("SET NOCOUNT ON;");
         sb.AppendLine("SET XACT_ABORT ON;");
@@ -377,7 +742,7 @@ public class DataCleanupService
         sb.AppendLine("BEGIN TRANSACTION;");
         sb.AppendLine("BEGIN TRY");
 
-        if (plan.Strategy == CleanupStrategy.ConstraintDisabling || plan.HasCycles)
+        if (usesConstraintDisabling)
         {
             sb.AppendLine();
             sb.AppendLine("    -- -------------------------------------------------------------------------");
@@ -391,7 +756,7 @@ public class DataCleanupService
 
         sb.AppendLine();
         sb.AppendLine("    -- -------------------------------------------------------------------------");
-        sb.AppendLine($"    -- {(plan.Strategy == CleanupStrategy.ConstraintDisabling ? "STEP 2" : "STEP 1")}: Delete Table Data in Dependency Order");
+        sb.AppendLine($"    -- {(usesConstraintDisabling ? "STEP 2" : "STEP 1")}: Delete Table Data in Dependency Order");
         sb.AppendLine("    -- -------------------------------------------------------------------------");
 
         foreach (var step in plan.Steps)
@@ -406,7 +771,7 @@ public class DataCleanupService
         {
             sb.AppendLine();
             sb.AppendLine("    -- -------------------------------------------------------------------------");
-            sb.AppendLine($"    -- {(plan.Strategy == CleanupStrategy.ConstraintDisabling ? "STEP 3" : "STEP 2")}: Reseed Identity Columns");
+            sb.AppendLine($"    -- {(usesConstraintDisabling ? "STEP 3" : "STEP 2")}: Reseed Identity Columns");
             sb.AppendLine("    -- -------------------------------------------------------------------------");
             foreach (var step in plan.Steps)
             {
@@ -416,7 +781,7 @@ public class DataCleanupService
             }
         }
 
-        if (plan.Strategy == CleanupStrategy.ConstraintDisabling || plan.HasCycles)
+        if (usesConstraintDisabling)
         {
             sb.AppendLine();
             sb.AppendLine("    -- -------------------------------------------------------------------------");
@@ -446,20 +811,70 @@ public class DataCleanupService
     }
 
     /// <summary>
-    /// Generates RFC 4180 compliant CSV bytes with UTF-8 BOM.
+    /// Generates RFC 4180 compliant CSV bytes with UTF-8 BOM (Excel-ready, including summary and notices).
     /// </summary>
     public byte[] GenerateCsvBytes(CleanupPlanResult plan)
     {
+        var dbName = string.IsNullOrWhiteSpace(plan.DatabaseName) ? "Current Database" : plan.DatabaseName;
+        var strategyText = plan.Strategy == CleanupStrategy.ConstraintDisabling
+            ? "Constraint Disabling"
+            : "Topological Sort";
+        var notices = plan.Notices.Count > 0 ? plan.Notices : BuildPlanNotices(plan);
+
         using var ms = new MemoryStream();
         using (var writer = new StreamWriter(ms, new UTF8Encoding(true)))
         {
-            writer.WriteLine("Step,Schema,Table Name,Tags,Estimated Rows,Depends On,Referenced By,Details");
+            // Summary & Notices block at the top so notices are immediately visible when opened in Excel
+            writer.WriteLine(string.Join(",", EscapeCsv("Report Summary"), EscapeCsv("Table Cleanup Sequence Report")));
+            writer.WriteLine(string.Join(",", EscapeCsv("Database"), EscapeCsv(dbName)));
+            if (!string.IsNullOrWhiteSpace(plan.ServerName))
+            {
+                writer.WriteLine(string.Join(",", EscapeCsv("Server"), EscapeCsv(plan.ServerName)));
+            }
+            writer.WriteLine(string.Join(",", EscapeCsv("Generated At"), EscapeCsv(plan.GeneratedAt.ToString("yyyy-MM-dd HH:mm:ss"))));
+            writer.WriteLine(string.Join(",", EscapeCsv("Execution Strategy"), EscapeCsv(strategyText)));
+            writer.WriteLine(string.Join(",", EscapeCsv("Reseed Identities"), EscapeCsv(plan.ReseedIdentities ? "Yes" : "No")));
+            writer.WriteLine(string.Join(",", EscapeCsv("Circular Dependencies"), EscapeCsv(plan.HasCycles ? $"Detected ({plan.CycleLoops.Count} loop(s))" : "None")));
+
+            foreach (var notice in notices)
+            {
+                writer.WriteLine(string.Join(",",
+                    EscapeCsv($"Notice ({notice.Severity.ToUpperInvariant()})"),
+                    EscapeCsv($"{notice.Title}: {notice.Message}")));
+
+                if (notice.Items.Count > 0)
+                {
+                    bool isCycleNotice = string.Equals(notice.Title, "Circular Foreign Key Loop Detected", StringComparison.OrdinalIgnoreCase);
+                    if (isCycleNotice)
+                    {
+                        foreach (var item in notice.Items)
+                        {
+                            writer.WriteLine(string.Join(",", EscapeCsv("Circular Loop"), EscapeCsv(item)));
+                        }
+                    }
+                    else
+                    {
+                        writer.WriteLine(string.Join(",", EscapeCsv("Affected Tables"), EscapeCsv(string.Join("; ", notice.Items))));
+                    }
+                }
+            }
+
+            writer.WriteLine();
+            writer.WriteLine("Step,Schema,Table Name,Hierarchy Level,Tags,Estimated Rows,Depends On,Referenced By,Circular Dependency,Details");
 
             foreach (var step in plan.Steps)
             {
                 var dependsOn = string.Join("; ", step.DependsOn);
                 var refBy = string.Join("; ", step.ReferencedBy);
                 var tagsList = new List<string>();
+                if (step.IsInCycle)
+                {
+                    tagsList.Add("Circular FK");
+                }
+                if (step.HasSelfReference)
+                {
+                    tagsList.Add("Self-Ref");
+                }
                 if (step.IsAutoSelected)
                 {
                     tagsList.Add("Auto-included");
@@ -469,15 +884,18 @@ public class DataCleanupService
                     tagsList.Add(step.DependentChildrenCount == 1 ? "1 Child" : $"{step.DependentChildrenCount} Children");
                 }
                 var tags = tagsList.Count > 0 ? string.Join("; ", tagsList) : "None";
+                var cycleCol = !string.IsNullOrEmpty(step.CycleLoopSummary) ? step.CycleLoopSummary : "None";
 
                 writer.WriteLine(string.Join(",",
                     step.StepNumber,
                     EscapeCsv(step.Schema),
                     EscapeCsv(step.TableName),
+                    EscapeCsv(step.HierarchyLevel),
                     EscapeCsv(tags),
                     step.EstimatedRows,
                     EscapeCsv(string.IsNullOrEmpty(dependsOn) ? "None" : dependsOn),
                     EscapeCsv(string.IsNullOrEmpty(refBy) ? "None" : refBy),
+                    EscapeCsv(cycleCol),
                     EscapeCsv(step.Explanation)
                 ));
             }
@@ -704,15 +1122,52 @@ public class DataCleanupService
         .badge-inter { background-color: var(--badge-inter-bg); color: var(--badge-inter); }
         .badge-root { background-color: var(--badge-root-bg); color: var(--badge-root); }
         .badge-warn { background-color: var(--badge-warn-bg); color: var(--badge-warn); }
-        .badge-auto { background-color: var(--badge-auto-bg); color: var(--badge-auto); margin-right: 4px; }
+        .badge-auto { background-color: var(--badge-auto-bg); color: var(--badge-auto); }
         .badge-child { background-color: var(--badge-child-bg); color: var(--badge-child); }
+        .badge-cycle { background-color: rgba(245, 158, 11, 0.16); color: #f59e0b; border: 1px solid rgba(245, 158, 11, 0.35); }
+        .badge-self { background-color: rgba(56, 189, 248, 0.14); color: var(--primary-color); border: 1px solid rgba(56, 189, 248, 0.35); }
+        .tags-cell { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+        .notices-section { display: flex; flex-direction: column; gap: 12px; margin-bottom: 24px; }
+        .notice-box {
+            border-radius: 8px;
+            padding: 14px 16px;
+            border: 1px solid var(--border-color);
+            font-size: 0.9rem;
+        }
+        .notice-warning {
+            background-color: rgba(245, 158, 11, 0.10);
+            border-color: rgba(245, 158, 11, 0.38);
+        }
+        .notice-info {
+            background-color: rgba(56, 189, 248, 0.08);
+            border-color: rgba(56, 189, 248, 0.35);
+        }
+        .notice-title { font-weight: 700; margin-bottom: 4px; color: var(--text-primary); display: flex; align-items: center; gap: 8px; }
+        .notice-warning .notice-title { color: var(--badge-warn); }
+        .notice-info .notice-title { color: var(--primary-color); }
+        .notice-msg { color: var(--text-secondary); font-size: 0.86rem; line-height: 1.45; }
+        .cycle-pills { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+        .cycle-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 4px 10px;
+            border-radius: 6px;
+            font-family: 'Cascadia Code', Consolas, monospace;
+            font-size: 0.82rem;
+            font-weight: 600;
+            background-color: var(--surface-color);
+            border: 1px solid var(--border-color);
+            color: var(--text-primary);
+        }
+        .cycle-arrow { color: var(--badge-warn); font-weight: 700; }
         .table-name { font-family: 'Cascadia Code', Consolas, monospace; font-weight: 600; font-size: 0.92rem; }
         .th-rows { text-align: right; white-space: nowrap; }
         .rows-count { font-variant-numeric: tabular-nums; font-weight: 600; white-space: nowrap; }
         @media print {
             body { background: #ffffff !important; color: #000000 !important; padding: 0; }
             .header-right { display: none !important; }
-            .card, .table-container { border: 1px solid #ccc !important; box-shadow: none !important; }
+            .card, .table-container, .notice-box { border: 1px solid #ccc !important; box-shadow: none !important; }
             th { background-color: #f1f5f9 !important; }
         }
         ");
@@ -761,6 +1216,63 @@ public class DataCleanupService
         sb.AppendLine("            </div>");
         sb.AppendLine("        </div>");
 
+        var notices = plan.Notices.Count > 0 ? plan.Notices : BuildPlanNotices(plan);
+        if (notices.Count > 0)
+        {
+            sb.AppendLine("        <div class=\"notices-section\">");
+            foreach (var notice in notices)
+            {
+                var boxClass = string.Equals(notice.Severity, "warning", StringComparison.OrdinalIgnoreCase)
+                    ? "notice-warning"
+                    : "notice-info";
+                var iconChar = string.Equals(notice.Severity, "warning", StringComparison.OrdinalIgnoreCase)
+                    ? "&#9888;"
+                    : "&#9432;";
+
+                sb.AppendLine($"            <div class=\"notice-box {boxClass}\">");
+                sb.AppendLine($"                <div class=\"notice-title\"><span>{iconChar}</span><span>{EscapeHtml(notice.Title)}</span></div>");
+                sb.AppendLine($"                <div class=\"notice-msg\">{EscapeHtml(notice.Message)}</div>");
+
+                bool isCycleNotice = string.Equals(notice.Title, "Circular Foreign Key Loop Detected", StringComparison.OrdinalIgnoreCase);
+                if (isCycleNotice && plan.CycleLoops.Count > 0)
+                {
+                    sb.AppendLine("                <div class=\"cycle-pills\">");
+                    foreach (var loop in plan.CycleLoops)
+                    {
+                        var names = loop.Tables.Select(FormatDisplayName).ToList();
+                        sb.Append("                    <span class=\"cycle-pill\">");
+                        if (loop.IsMutual && names.Count == 2)
+                        {
+                            sb.Append($"{EscapeHtml(names[0])}<span class=\"cycle-arrow\">&harr;</span>{EscapeHtml(names[1])}");
+                        }
+                        else if (names.Count > 0)
+                        {
+                            for (int idx = 0; idx < names.Count; idx++)
+                            {
+                                sb.Append(EscapeHtml(names[idx]));
+                                sb.Append("<span class=\"cycle-arrow\">&rarr;</span>");
+                            }
+                            sb.Append(EscapeHtml(names[0]));
+                        }
+                        sb.AppendLine("</span>");
+                    }
+                    sb.AppendLine("                </div>");
+                }
+                else if (notice.Items.Count > 0)
+                {
+                    sb.AppendLine("                <div class=\"cycle-pills\">");
+                    foreach (var item in notice.Items)
+                    {
+                        sb.AppendLine($"                    <span class=\"cycle-pill\">{EscapeHtml(item)}</span>");
+                    }
+                    sb.AppendLine("                </div>");
+                }
+
+                sb.AppendLine("            </div>");
+            }
+            sb.AppendLine("        </div>");
+        }
+
         sb.AppendLine("        <div class=\"table-container\">");
         sb.AppendLine("            <table>");
         sb.AppendLine("                <thead>");
@@ -779,9 +1291,17 @@ public class DataCleanupService
         foreach (var step in plan.Steps)
         {
             var tagsHtml = new StringBuilder();
+            if (step.IsInCycle)
+            {
+                tagsHtml.Append("<span class=\"badge badge-cycle\">Circular FK</span>");
+            }
+            if (step.HasSelfReference)
+            {
+                tagsHtml.Append("<span class=\"badge badge-self\">Self-Ref</span>");
+            }
             if (step.IsAutoSelected)
             {
-                tagsHtml.Append("<span class=\"badge badge-auto\">Auto-included</span> ");
+                tagsHtml.Append("<span class=\"badge badge-auto\">Auto-included</span>");
             }
             if (step.DependentChildrenCount > 0)
             {
@@ -804,7 +1324,7 @@ public class DataCleanupService
             sb.AppendLine("                    <tr>");
             sb.AppendLine($"                        <td><strong>{step.StepNumber}</strong></td>");
             sb.AppendLine($"                        <td class=\"table-name\">{EscapeHtml(step.FullName)}</td>");
-            sb.AppendLine($"                        <td style=\"white-space: nowrap;\">{tagsHtml}</td>");
+            sb.AppendLine($"                        <td><div class=\"tags-cell\">{tagsHtml}</div></td>");
             sb.AppendLine($"                        <td style=\"text-align: right; white-space: nowrap;\" class=\"rows-count\">{step.EstimatedRows:N0}</td>");
             sb.AppendLine($"                        <td style=\"font-size: 0.85rem;\">{dependsOnHtml}</td>");
             sb.AppendLine($"                        <td style=\"font-size: 0.85rem;\">{refByHtml}</td>");
