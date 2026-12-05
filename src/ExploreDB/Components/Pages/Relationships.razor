@@ -708,10 +708,7 @@
                                         <div class="dropdown-menu show w-100 shadow-lg p-0 mt-1 custom-scrollbar-light" style="position: absolute; top: 100%; left: 0; z-index: 1080; max-height: 200px; overflow-y: auto; background-color: var(--app-dropdown-bg); border-color: var(--app-border);">
                                             @{
                                                 var filteredFromTables = SchemaService.Tables
-                                                    .Where(t => string.IsNullOrWhiteSpace(CustomRelFromTableSearch) ||
-                                                                t.FullName.Contains(CustomRelFromTableSearch, StringComparison.OrdinalIgnoreCase) ||
-                                                                t.Name.Contains(CustomRelFromTableSearch, StringComparison.OrdinalIgnoreCase) ||
-                                                                (!string.IsNullOrEmpty(t.Schema) && $"{t.Schema}.{t.Name}".Contains(CustomRelFromTableSearch, StringComparison.OrdinalIgnoreCase)))
+                                                    .Where(t => SchemaObjectSearchHelper.Matches(t.Name, t.Schema, CustomRelFromTableSearch, caseSensitive: false, matchWholeWord: false, exactMatch: false))
                                                     .OrderBy(t => t.Name)
                                                     .ToList();
                                             }
@@ -837,10 +834,7 @@
                                         <div class="dropdown-menu show w-100 shadow-lg p-0 mt-1 custom-scrollbar-light" style="position: absolute; top: 100%; left: 0; z-index: 1080; max-height: 200px; overflow-y: auto; background-color: var(--app-dropdown-bg); border-color: var(--app-border);">
                                             @{
                                                 var filteredToTables = SchemaService.Tables
-                                                    .Where(t => string.IsNullOrWhiteSpace(CustomRelToTableSearch) ||
-                                                                t.FullName.Contains(CustomRelToTableSearch, StringComparison.OrdinalIgnoreCase) ||
-                                                                t.Name.Contains(CustomRelToTableSearch, StringComparison.OrdinalIgnoreCase) ||
-                                                                (!string.IsNullOrEmpty(t.Schema) && $"{t.Schema}.{t.Name}".Contains(CustomRelToTableSearch, StringComparison.OrdinalIgnoreCase)))
+                                                    .Where(t => SchemaObjectSearchHelper.Matches(t.Name, t.Schema, CustomRelToTableSearch, caseSensitive: false, matchWholeWord: false, exactMatch: false))
                                                     .OrderBy(t => t.Name)
                                                     .ToList();
                                             }
@@ -1131,10 +1125,7 @@
                                     <div class="dropdown-menu show w-100 shadow-lg p-0 mt-1 custom-scrollbar-light custom-scrollbar-solid-track" style="position: absolute; top: 100%; left: 0; z-index: 1050; max-height: 220px; overflow-y: auto; overscroll-behavior: contain; background-color: var(--app-dropdown-bg); border-color: var(--app-border);">
                                         @{
                                             var filteredToAdd = AvailableTablesToAddAsLookup
-                                                .Where(t => string.IsNullOrWhiteSpace(AddTableSearch) || 
-                                                            t.FullName.Contains(AddTableSearch, StringComparison.OrdinalIgnoreCase) || 
-                                                            t.Name.Contains(AddTableSearch, StringComparison.OrdinalIgnoreCase) ||
-                                                            (!string.IsNullOrEmpty(t.Schema) && t.Schema.Contains(AddTableSearch, StringComparison.OrdinalIgnoreCase)))
+                                                .Where(t => SchemaObjectSearchHelper.Matches(t.Name, t.Schema, AddTableSearch, caseSensitive: false, matchWholeWord: false, exactMatch: false))
                                                 .ToList();
                                         }
                                         @if (filteredToAdd.Any())

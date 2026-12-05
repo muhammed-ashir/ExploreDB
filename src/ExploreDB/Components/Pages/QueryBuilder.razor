@@ -188,7 +188,7 @@ else
                                                     <div class="p-1 mb-1">
                                                         <input type="text" class="form-control form-control-sm" style="background: var(--app-input-bg); color: var(--app-input-text); border: 1px solid var(--app-input-border);" placeholder="Search tables..." @bind="TargetTableSearch" @bind:event="oninput" @onclick:stopPropagation />
                                                     </div>
-                                                    @foreach (var table in SchemaService.Tables.Where(t => string.IsNullOrEmpty(TargetTableSearch) || t.Name.Contains(TargetTableSearch, StringComparison.OrdinalIgnoreCase) || t.Schema.Contains(TargetTableSearch, StringComparison.OrdinalIgnoreCase)))
+                                                    @foreach (var table in SchemaService.Tables.Where(t => SchemaObjectSearchHelper.Matches(t.Name, t.Schema, TargetTableSearch, caseSensitive: false, matchWholeWord: false, exactMatch: false)))
                                                         {
                                                             <button class="dropdown-item py-1 text-truncate @(TargetTable == table.FullName ? "bg-primary bg-opacity-25 rounded-1" : "rounded-1")" type="button" 
                                                                     style="color: var(--app-text);"
@@ -1598,10 +1598,7 @@ else
                                             <div class="dropdown-menu show w-100 shadow-lg p-0 mt-1 custom-scrollbar-light custom-scrollbar-solid-track" style="position: absolute; top: 100%; left: 0; z-index: 1080; max-height: 200px; overflow-y: auto; overscroll-behavior: contain; background-color: var(--app-dropdown-bg); border-color: var(--app-border);">
                                                 @{
                                                     var filteredFromTables = SchemaService.Tables
-                                                        .Where(t => string.IsNullOrWhiteSpace(CustomRelFromTableSearch) ||
-                                                                    t.FullName.Contains(CustomRelFromTableSearch, StringComparison.OrdinalIgnoreCase) ||
-                                                                    t.Name.Contains(CustomRelFromTableSearch, StringComparison.OrdinalIgnoreCase) ||
-                                                                    (!string.IsNullOrEmpty(t.Schema) && $"{t.Schema}.{t.Name}".Contains(CustomRelFromTableSearch, StringComparison.OrdinalIgnoreCase)))
+                                                        .Where(t => SchemaObjectSearchHelper.Matches(t.Name, t.Schema, CustomRelFromTableSearch, caseSensitive: false, matchWholeWord: false, exactMatch: false))
                                                         .OrderBy(t => t.Name)
                                                         .ToList();
                                                 }
@@ -1725,10 +1722,7 @@ else
                                             <div class="dropdown-menu show w-100 shadow-lg p-0 mt-1 custom-scrollbar-light custom-scrollbar-solid-track" style="position: absolute; top: 100%; left: 0; z-index: 1080; max-height: 200px; overflow-y: auto; overscroll-behavior: contain; background-color: var(--app-dropdown-bg); border-color: var(--app-border);">
                                                 @{
                                                     var filteredToTables = SchemaService.Tables
-                                                        .Where(t => string.IsNullOrWhiteSpace(CustomRelToTableSearch) ||
-                                                                    t.FullName.Contains(CustomRelToTableSearch, StringComparison.OrdinalIgnoreCase) ||
-                                                                    t.Name.Contains(CustomRelToTableSearch, StringComparison.OrdinalIgnoreCase) ||
-                                                                    (!string.IsNullOrEmpty(t.Schema) && $"{t.Schema}.{t.Name}".Contains(CustomRelToTableSearch, StringComparison.OrdinalIgnoreCase)))
+                                                        .Where(t => SchemaObjectSearchHelper.Matches(t.Name, t.Schema, CustomRelToTableSearch, caseSensitive: false, matchWholeWord: false, exactMatch: false))
                                                         .OrderBy(t => t.Name)
                                                         .ToList();
                                                 }
@@ -2615,10 +2609,7 @@ else
         if (e.Key == "Enter")
         {
             var match = SchemaService.Tables
-                .FirstOrDefault(t => string.IsNullOrWhiteSpace(CustomRelFromTableSearch) ||
-                                     t.FullName.Contains(CustomRelFromTableSearch, StringComparison.OrdinalIgnoreCase) ||
-                                     t.Name.Contains(CustomRelFromTableSearch, StringComparison.OrdinalIgnoreCase) ||
-                                     (!string.IsNullOrEmpty(t.Schema) && $"{t.Schema}.{t.Name}".Contains(CustomRelFromTableSearch, StringComparison.OrdinalIgnoreCase)));
+                .FirstOrDefault(t => SchemaObjectSearchHelper.Matches(t.Name, t.Schema, CustomRelFromTableSearch, caseSensitive: false, matchWholeWord: false, exactMatch: false));
             if (match != null) SelectFromTable(match);
         }
         else if (e.Key == "Escape")
@@ -2724,10 +2715,7 @@ else
         if (e.Key == "Enter")
         {
             var match = SchemaService.Tables
-                .FirstOrDefault(t => string.IsNullOrWhiteSpace(CustomRelToTableSearch) ||
-                                     t.FullName.Contains(CustomRelToTableSearch, StringComparison.OrdinalIgnoreCase) ||
-                                     t.Name.Contains(CustomRelToTableSearch, StringComparison.OrdinalIgnoreCase) ||
-                                     (!string.IsNullOrEmpty(t.Schema) && $"{t.Schema}.{t.Name}".Contains(CustomRelToTableSearch, StringComparison.OrdinalIgnoreCase)));
+                .FirstOrDefault(t => SchemaObjectSearchHelper.Matches(t.Name, t.Schema, CustomRelToTableSearch, caseSensitive: false, matchWholeWord: false, exactMatch: false));
             if (match != null) SelectToTable(match);
         }
         else if (e.Key == "Escape")
@@ -3246,10 +3234,7 @@ else
             bool tableMatches = false;
             if (tableFilter)
             {
-                var fullCleanName = $"{table.Schema}.{table.Name}";
-                if (ExactMatch) tableMatches = string.Equals(table.Name, searchTerm, comp) || string.Equals(fullCleanName, searchTerm, comp);
-                else if (MatchWholeWord) tableMatches = MatchesWord(table.Name, searchTerm, comp) || MatchesWord(fullCleanName, searchTerm, comp);
-                else tableMatches = table.Name.Contains(searchTerm, comp) || fullCleanName.Contains(searchTerm, comp);
+                tableMatches = SchemaObjectSearchHelper.Matches(table.Name, table.Schema, searchTerm, CaseSensitive, MatchWholeWord, ExactMatch);
             }
 
             List<ColumnInfo> matchingColumns;

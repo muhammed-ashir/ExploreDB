@@ -1360,11 +1360,7 @@
     }
 
     private IEnumerable<SpInfo> FilteredProcedures => _spList.Where(p =>
-    {
-        if (string.IsNullOrWhiteSpace(_spFilter)) return true;
-        return p.FullName.Contains(_spFilter, StringComparison.OrdinalIgnoreCase) ||
-               p.Name.Contains(_spFilter, StringComparison.OrdinalIgnoreCase);
-    });
+        SchemaObjectSearchHelper.Matches(p.Name, p.Schema, _spFilter, caseSensitive: false, matchWholeWord: false, exactMatch: false));
 
     private Dictionary<string, SpVariableInfo> CurrentSnapshotVariables =>
         _session?.CurrentSnapshot?.Variables ?? new Dictionary<string, SpVariableInfo>(StringComparer.OrdinalIgnoreCase);
