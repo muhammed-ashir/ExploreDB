@@ -3208,6 +3208,619 @@ window.getQueryExecutionInput = (editorId) => {
             } catch (e) { }
         }
     };
+
+    var INSERT_PAIR_MAX_LINES = 5000;
+    var INSERT_PAIR_MAX_CHARS = 250000;
+    var INSERT_PAIR_MAX_ROWS_PARSE = 300;
+    var INSERT_PAIR_MAX_ROWS_DECORATE = 200;
+
+    function comparePos(lineA, colA, lineB, colB) {
+        if (lineA !== lineB) return lineA - lineB;
+        return colA - colB;
+    }
+
+    function isPosInsideSpan(pos, span) {
+        if (!pos || !span) return false;
+        return comparePos(pos.lineNumber, pos.column, span.startLineNumber, span.startColumn) >= 0 &&
+               comparePos(pos.lineNumber, pos.column, span.endLineNumber, span.endColumn) <= 0;
+    }
+
+    function makeSlotFromTokenSlice(firstTok, lastTok, hitStartLine, hitStartCol, hitEndLine, hitEndCol) {
+        var range = (firstTok && lastTok) ? {
+            startLineNumber: firstTok.startLine,
+            startColumn: firstTok.startCol,
+            endLineNumber: lastTok.endLine,
+            endColumn: lastTok.endCol
+        } : null;
+
+        if (comparePos(hitEndLine, hitEndCol, hitStartLine, hitStartCol) < 0) {
+            hitEndLine = hitStartLine;
+            hitEndCol = hitStartCol;
+        }
+
+        return {
+            range: range,
+            hitRange: {
+                startLineNumber: hitStartLine,
+                startColumn: hitStartCol,
+                endLineNumber: hitEndLine,
+                endColumn: hitEndCol
+            }
+        };
+    }
+
+    function skipMatchedParens(tokens, openIdx) {
+        if (openIdx >= tokens.length || !(tokens[openIdx].kind === 'punct' && tokens[openIdx].upper === '(')) {
+            return openIdx;
+        }
+        var depth = 0;
+        for (var i = openIdx; i < tokens.length; i++) {
+            var tok = tokens[i];
+            if (tok.kind === 'go') return i;
+            if (tok.kind === 'punct' && tok.upper === '(') depth++;
+            else if (tok.kind === 'punct' && tok.upper === ')') {
+                depth--;
+                if (depth === 0) return i + 1;
+            }
+        }
+        return tokens.length;
+    }
+
+    function parseParenSlotList(tokens, openIdx) {
+        var openTok = tokens[openIdx];
+        if (!openTok || openTok.kind !== 'punct' || openTok.upper !== '(') {
+            return null;
+        }
+
+        var slots = [];
+        var depth = 1;
+        var slotFirstTok = null;
+        var slotLastTok = null;
+        var hitStartLine = openTok.endLine;
+        var hitStartCol = openTok.endCol;
+
+        for (var i = openIdx + 1; i < tokens.length; i++) {
+            var tok = tokens[i];
+            if (tok.kind === 'go' || (depth === 1 && tok.kind === 'semi')) {
+                var abortEndLine = slotLastTok ? slotLastTok.endLine : tok.startLine;
+                var abortEndCol = slotLastTok ? slotLastTok.endCol : tok.startCol;
+                if (slotFirstTok || slots.length > 0) {
+                    slots.push(makeSlotFromTokenSlice(slotFirstTok, slotLastTok, hitStartLine, hitStartCol, abortEndLine, abortEndCol));
+                }
+                return { slots: slots, nextIdx: i, closed: false };
+            }
+
+            if (tok.kind === 'punct' && tok.upper === '(') {
+                if (!slotFirstTok) slotFirstTok = tok;
+                slotLastTok = tok;
+                depth++;
+                continue;
+            }
+
+            if (tok.kind === 'punct' && tok.upper === ')') {
+                depth--;
+                if (depth === 0) {
+                    if (slotFirstTok || slots.length > 0) {
+                        slots.push(makeSlotFromTokenSlice(slotFirstTok, slotLastTok, hitStartLine, hitStartCol, tok.startLine, tok.startCol));
+                    }
+                    return { slots: slots, nextIdx: i + 1, closed: true };
+                }
+                if (!slotFirstTok) slotFirstTok = tok;
+                slotLastTok = tok;
+                continue;
+            }
+
+            if (tok.kind === 'punct' && tok.upper === ',' && depth === 1) {
+                slots.push(makeSlotFromTokenSlice(slotFirstTok, slotLastTok, hitStartLine, hitStartCol, tok.startLine, tok.startCol));
+                slotFirstTok = null;
+                slotLastTok = null;
+                hitStartLine = tok.endLine;
+                hitStartCol = tok.endCol;
+                continue;
+            }
+
+            if (!slotFirstTok) slotFirstTok = tok;
+            slotLastTok = tok;
+        }
+
+        if (slotFirstTok || slots.length > 0) {
+            var eofEndLine = slotLastTok ? slotLastTok.endLine : hitStartLine;
+            var eofEndCol = slotLastTok ? slotLastTok.endCol : hitStartCol;
+            slots.push(makeSlotFromTokenSlice(slotFirstTok, slotLastTok, hitStartLine, hitStartCol, eofEndLine, eofEndCol));
+        }
+        return { slots: slots, nextIdx: tokens.length, closed: false };
+    }
+
+    var selectTerminatorWords = new Set([
+        'INTO', 'FROM', 'WHERE', 'GROUP', 'HAVING', 'WINDOW', 'ORDER',
+        'FOR', 'OPTION', 'UNION', 'EXCEPT', 'INTERSECT'
+    ]);
+
+    function isWildcardTokenStream(itemTokens) {
+        if (!itemTokens || itemTokens.length === 0) return false;
+        if (itemTokens.length === 1 && itemTokens[0].kind === 'punct' && itemTokens[0].upper === '*') return true;
+        var last = itemTokens[itemTokens.length - 1];
+        var prev = itemTokens[itemTokens.length - 2];
+        return !!(last && prev && last.kind === 'punct' && last.upper === '*' && prev.kind === 'punct' && prev.upper === '.');
+    }
+
+    function parseSelectProjectionSlotList(tokens, selectIdx) {
+        var selTok = tokens[selectIdx];
+        if (!selTok || selTok.kind !== 'word' || selTok.upper !== 'SELECT') {
+            return null;
+        }
+
+        var i = selectIdx + 1;
+        if (i < tokens.length && tokens[i].kind === 'word' && (tokens[i].upper === 'ALL' || tokens[i].upper === 'DISTINCT')) {
+            i++;
+        }
+        if (i < tokens.length && tokens[i].kind === 'word' && tokens[i].upper === 'TOP') {
+            i++;
+            if (i < tokens.length && tokens[i].kind === 'punct' && tokens[i].upper === '(') {
+                i = skipMatchedParens(tokens, i);
+            } else if (i < tokens.length) {
+                i++;
+            }
+            if (i < tokens.length && tokens[i].kind === 'word' && tokens[i].upper === 'PERCENT') {
+                i++;
+            }
+            if (i + 1 < tokens.length && tokens[i].kind === 'word' && tokens[i].upper === 'WITH' &&
+                tokens[i + 1].kind === 'word' && tokens[i + 1].upper === 'TIES') {
+                i += 2;
+            }
+        }
+
+        if (i >= tokens.length) return null;
+
+        var slots = [];
+        var depth = 0;
+        var itemTokens = [];
+        var prevBoundTok = tokens[i - 1];
+        var hitStartLine = prevBoundTok ? prevBoundTok.endLine : selTok.endLine;
+        var hitStartCol = prevBoundTok ? prevBoundTok.endCol : selTok.endCol;
+
+        for (; i < tokens.length; i++) {
+            var tok = tokens[i];
+            if (tok.kind === 'go' || (depth === 0 && tok.kind === 'semi')) {
+                break;
+            }
+            if (depth === 0 && tok.kind === 'punct' && tok.upper === ')') {
+                break;
+            }
+            if (depth === 0 && tok.kind === 'word' && (selectTerminatorWords.has(tok.upper) || topLevelStarters.has(tok.upper))) {
+                break;
+            }
+
+            if (tok.kind === 'punct' && tok.upper === '(') {
+                depth++;
+                itemTokens.push(tok);
+                continue;
+            }
+            if (tok.kind === 'punct' && tok.upper === ')' && depth > 0) {
+                depth--;
+                itemTokens.push(tok);
+                continue;
+            }
+
+            if (tok.kind === 'punct' && tok.upper === ',' && depth === 0) {
+                if (isWildcardTokenStream(itemTokens)) {
+                    return { slots: [], nextIdx: i, hasWildcard: true };
+                }
+                var fTok = itemTokens.length > 0 ? itemTokens[0] : null;
+                var lTok = itemTokens.length > 0 ? itemTokens[itemTokens.length - 1] : null;
+                slots.push(makeSlotFromTokenSlice(fTok, lTok, hitStartLine, hitStartCol, tok.startLine, tok.startCol));
+                itemTokens = [];
+                hitStartLine = tok.endLine;
+                hitStartCol = tok.endCol;
+                continue;
+            }
+
+            itemTokens.push(tok);
+        }
+
+        if (isWildcardTokenStream(itemTokens)) {
+            return { slots: [], nextIdx: i, hasWildcard: true };
+        }
+
+        if (itemTokens.length > 0) {
+            var first = itemTokens[0];
+            var last = itemTokens[itemTokens.length - 1];
+            slots.push(makeSlotFromTokenSlice(first, last, hitStartLine, hitStartCol, last.endLine, last.endCol));
+        } else if (slots.length > 0) {
+            var stopTok = i < tokens.length ? tokens[i] : null;
+            var emptyEndLine = stopTok ? stopTok.startLine : hitStartLine;
+            var emptyEndCol = stopTok ? stopTok.startCol : hitStartCol;
+            slots.push(makeSlotFromTokenSlice(null, null, hitStartLine, hitStartCol, emptyEndLine, emptyEndCol));
+        }
+
+        return { slots: slots, nextIdx: i, hasWildcard: false };
+    }
+
+    function parseInsertPairGroupAt(tokens, insertIdx) {
+        var insertTok = tokens[insertIdx];
+        if (!insertTok || insertTok.kind !== 'word' || insertTok.upper !== 'INSERT') return null;
+
+        var prevTok = insertIdx > 0 ? tokens[insertIdx - 1] : null;
+        if (prevTok && prevTok.kind === 'punct' && prevTok.upper === '.') return null;
+
+        var isMergeInsert = !!(prevTok && prevTok.kind === 'word' && prevTok.upper === 'THEN');
+        var i = insertIdx + 1;
+
+        if (!isMergeInsert) {
+            if (i < tokens.length && tokens[i].kind === 'word' && tokens[i].upper === 'TOP') {
+                i++;
+                if (i < tokens.length && tokens[i].kind === 'punct' && tokens[i].upper === '(') {
+                    i = skipMatchedParens(tokens, i);
+                } else if (i < tokens.length) {
+                    i++;
+                }
+                if (i < tokens.length && tokens[i].kind === 'word' && tokens[i].upper === 'PERCENT') {
+                    i++;
+                }
+            }
+            if (i < tokens.length && tokens[i].kind === 'word' && tokens[i].upper === 'INTO') {
+                i++;
+            }
+            // Skip target table identifier (e.g. dbo.Orders, [db].[dbo].[Orders], @tbl)
+            var consumedTarget = false;
+            while (i < tokens.length) {
+                var tt = tokens[i];
+                if (tt.kind === 'ident' || (tt.kind === 'word' && tt.upper !== 'WITH' && tt.upper !== 'OUTPUT' && tt.upper !== 'VALUES' && tt.upper !== 'SELECT' && tt.upper !== 'DEFAULT')) {
+                    consumedTarget = true;
+                    i++;
+                    if (i < tokens.length && tokens[i].kind === 'punct' && tokens[i].upper === '(' &&
+                        (tt.upper === 'OPENQUERY' || tt.upper === 'OPENROWSET')) {
+                        i = skipMatchedParens(tokens, i);
+                    }
+                    while (i < tokens.length && tokens[i].kind === 'punct' && tokens[i].upper === '.') {
+                        i++;
+                        if (i < tokens.length && (tokens[i].kind === 'word' || tokens[i].kind === 'ident')) {
+                            i++;
+                        }
+                    }
+                    break;
+                }
+                break;
+            }
+            if (!consumedTarget) return null;
+
+            // Skip optional table hints e.g. WITH (ROWLOCK)
+            if (i + 1 < tokens.length && tokens[i].kind === 'word' && tokens[i].upper === 'WITH' &&
+                tokens[i + 1].kind === 'punct' && tokens[i + 1].upper === '(') {
+                i = skipMatchedParens(tokens, i + 1);
+            }
+        }
+
+        if (i >= tokens.length || !(tokens[i].kind === 'punct' && tokens[i].upper === '(')) {
+            return null;
+        }
+
+        var headerParsed = parseParenSlotList(tokens, i);
+        if (!headerParsed || headerParsed.slots.length === 0) {
+            return null;
+        }
+        i = headerParsed.nextIdx;
+
+        // Advance past optional OUTPUT ... [INTO ...] clause until VALUES / SELECT
+        if (i < tokens.length && tokens[i].kind === 'word' && tokens[i].upper === 'OUTPUT') {
+            i++;
+            var outDepth = 0;
+            while (i < tokens.length) {
+                var ot = tokens[i];
+                if (ot.kind === 'go' || (outDepth === 0 && ot.kind === 'semi')) return null;
+                if (ot.kind === 'punct' && ot.upper === '(') outDepth++;
+                else if (ot.kind === 'punct' && ot.upper === ')' && outDepth > 0) outDepth--;
+                else if (outDepth === 0 && ot.kind === 'word') {
+                    if (ot.upper === 'VALUES' || ot.upper === 'SELECT' || ot.upper === 'DEFAULT' || ot.upper === 'EXEC' || ot.upper === 'EXECUTE') {
+                        break;
+                    }
+                }
+                i++;
+            }
+        }
+
+        if (i >= tokens.length) return null;
+
+        var targetGroups = [];
+        var kw = tokens[i];
+
+        if (kw.kind === 'word' && kw.upper === 'VALUES') {
+            i++;
+            while (i < tokens.length && targetGroups.length < INSERT_PAIR_MAX_ROWS_PARSE) {
+                if (!(tokens[i].kind === 'punct' && tokens[i].upper === '(')) break;
+                var rowParsed = parseParenSlotList(tokens, i);
+                if (!rowParsed) break;
+                targetGroups.push(rowParsed.slots);
+                i = rowParsed.nextIdx;
+                if (!rowParsed.closed) break;
+                if (i < tokens.length && tokens[i].kind === 'punct' && tokens[i].upper === ',') {
+                    i++;
+                    continue;
+                }
+                break;
+            }
+        } else if (!isMergeInsert && (
+            (kw.kind === 'word' && kw.upper === 'SELECT') ||
+            (kw.kind === 'punct' && kw.upper === '(' && i + 1 < tokens.length && tokens[i + 1].kind === 'word' && tokens[i + 1].upper === 'SELECT')
+        )) {
+            if (kw.kind === 'punct' && kw.upper === '(') i++;
+            while (i < tokens.length && targetGroups.length < INSERT_PAIR_MAX_ROWS_PARSE) {
+                if (!(tokens[i].kind === 'word' && tokens[i].upper === 'SELECT')) break;
+                var selParsed = parseSelectProjectionSlotList(tokens, i);
+                if (!selParsed || selParsed.hasWildcard || selParsed.slots.length === 0) break;
+                targetGroups.push(selParsed.slots);
+                i = selParsed.nextIdx;
+
+                // Advance past FROM/WHERE/GROUP/HAVING to check for chained UNION/INTERSECT/EXCEPT SELECT
+                var sDepth = 0;
+                var foundSetSelect = false;
+                while (i < tokens.length) {
+                    var st = tokens[i];
+                    if (st.kind === 'go' || (sDepth === 0 && st.kind === 'semi')) break;
+                    if (st.kind === 'punct' && st.upper === '(') { sDepth++; i++; continue; }
+                    if (st.kind === 'punct' && st.upper === ')' && sDepth > 0) { sDepth--; i++; continue; }
+                    if (sDepth === 0 && st.kind === 'word') {
+                        if (setJoinOpWords.has(st.upper)) {
+                            i++;
+                            if (i < tokens.length && tokens[i].kind === 'word' && tokens[i].upper === 'ALL') i++;
+                            if (i < tokens.length && tokens[i].kind === 'punct' && tokens[i].upper === '(' &&
+                                i + 1 < tokens.length && tokens[i + 1].kind === 'word' && tokens[i + 1].upper === 'SELECT') {
+                                i++;
+                            }
+                            if (i < tokens.length && tokens[i].kind === 'word' && tokens[i].upper === 'SELECT') {
+                                foundSetSelect = true;
+                            }
+                            break;
+                        }
+                        if (topLevelStarters.has(st.upper)) break;
+                    }
+                    i++;
+                }
+                if (!foundSetSelect) break;
+            }
+        }
+
+        if (targetGroups.length === 0) return null;
+
+        return {
+            headerSlots: headerParsed.slots,
+            targetGroups: targetGroups,
+            nextIdx: i
+        };
+    }
+
+    function parseAllInsertPairGroups(model) {
+        if (!model) return [];
+        if (typeof model.getLineCount === 'function' && model.getLineCount() > INSERT_PAIR_MAX_LINES) return [];
+        if (typeof model.getValueLength === 'function' && model.getValueLength() > INSERT_PAIR_MAX_CHARS) return [];
+
+        var tokens = tokenizeSqlModelForExecution(model);
+        var groups = [];
+        for (var idx = 0; idx < tokens.length; idx++) {
+            var tok = tokens[idx];
+            if (tok.kind === 'word' && tok.upper === 'INSERT') {
+                var parsed = parseInsertPairGroupAt(tokens, idx);
+                if (parsed) {
+                    groups.push({
+                        headerSlots: parsed.headerSlots,
+                        targetGroups: parsed.targetGroups
+                    });
+                    if (parsed.nextIdx > idx + 1) {
+                        idx = parsed.nextIdx - 1;
+                    }
+                }
+            }
+        }
+        return groups;
+    }
+
+    function findSlotIndexAtPosition(slots, pos) {
+        for (var i = 0; i < slots.length; i++) {
+            if (isPosInsideSpan(pos, slots[i].hitRange)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    function findActiveInsertPairMatch(groups, selection) {
+        if (!groups || groups.length === 0 || !selection) return null;
+
+        var startPos = { lineNumber: selection.startLineNumber, column: selection.startColumn };
+        var endPos = { lineNumber: selection.endLineNumber, column: selection.endColumn };
+        var isEmptySelection = (startPos.lineNumber === endPos.lineNumber && startPos.column === endPos.column);
+
+        for (var gIdx = 0; gIdx < groups.length; gIdx++) {
+            var group = groups[gIdx];
+
+            // 1. Check header column list
+            var hStartIdx = findSlotIndexAtPosition(group.headerSlots, startPos);
+            if (hStartIdx >= 0) {
+                var hEndIdx = isEmptySelection ? hStartIdx : findSlotIndexAtPosition(group.headerSlots, endPos);
+                if (hEndIdx !== hStartIdx) return null;
+
+                var counterparts = [];
+                for (var rIdx = 0; rIdx < group.targetGroups.length && rIdx < INSERT_PAIR_MAX_ROWS_DECORATE; rIdx++) {
+                    var row = group.targetGroups[rIdx];
+                    if (hStartIdx < row.length && row[hStartIdx].range) {
+                        counterparts.push(row[hStartIdx].range);
+                    }
+                }
+                if (counterparts.length === 0) return null;
+
+                return {
+                    currentRange: isEmptySelection ? group.headerSlots[hStartIdx].range : null,
+                    counterpartRanges: counterparts,
+                    slotIndex: hStartIdx,
+                    sourceKind: 'header'
+                };
+            }
+
+            // 2. Check VALUES rows / SELECT projections
+            for (var tIdx = 0; tIdx < group.targetGroups.length; tIdx++) {
+                var rowSlots = group.targetGroups[tIdx];
+                var vStartIdx = findSlotIndexAtPosition(rowSlots, startPos);
+                if (vStartIdx >= 0) {
+                    var vEndIdx = isEmptySelection ? vStartIdx : findSlotIndexAtPosition(rowSlots, endPos);
+                    if (vEndIdx !== vStartIdx) return null;
+                    if (vStartIdx >= group.headerSlots.length || !group.headerSlots[vStartIdx].range) return null;
+
+                    return {
+                        currentRange: isEmptySelection ? rowSlots[vStartIdx].range : null,
+                        counterpartRanges: [group.headerSlots[vStartIdx].range],
+                        slotIndex: vStartIdx,
+                        sourceKind: 'value'
+                    };
+                }
+            }
+        }
+
+        return null;
+    }
+
+    window.computeInsertPairHighlightForTest = function (model, selection) {
+        var groups = parseAllInsertPairGroups(model);
+        return findActiveInsertPairMatch(groups, selection);
+    };
+
+    window.attachInsertPairHighlighter = function (editor) {
+        if (!editor || !isQueryRunnerEditor(editor)) return;
+        if (editor.__insertPairHighlighterAttached) return;
+        if (typeof monaco === 'undefined' || !monaco.Range) return;
+        editor.__insertPairHighlighterAttached = true;
+
+        function clearDecorations() {
+            try {
+                if (editor.__insertPairDecorations && editor.__insertPairDecorations.length > 0) {
+                    editor.__insertPairDecorations = editor.deltaDecorations(editor.__insertPairDecorations, []);
+                }
+            } catch (e) { }
+        }
+
+        function refreshHighlights() {
+            try {
+                var model = editor.getModel();
+                if (!model || (typeof model.getLanguageId === 'function' && model.getLanguageId() !== 'sql')) {
+                    clearDecorations();
+                    return;
+                }
+
+                var selection = editor.getSelection();
+                if (!selection) {
+                    clearDecorations();
+                    return;
+                }
+
+                var modelUri = model.uri ? model.uri.toString() : '';
+                var versionId = typeof model.getVersionId === 'function' ? model.getVersionId() : -1;
+                var cache = editor.__insertPairCache;
+                if (!cache || cache.modelUri !== modelUri || cache.versionId !== versionId) {
+                    cache = {
+                        modelUri: modelUri,
+                        versionId: versionId,
+                        groups: parseAllInsertPairGroups(model)
+                    };
+                    editor.__insertPairCache = cache;
+                }
+
+                var match = findActiveInsertPairMatch(cache.groups, selection);
+                if (!match) {
+                    clearDecorations();
+                    return;
+                }
+
+                var nextDecorations = [];
+                if (match.currentRange) {
+                    nextDecorations.push({
+                        range: new monaco.Range(
+                            match.currentRange.startLineNumber,
+                            match.currentRange.startColumn,
+                            match.currentRange.endLineNumber,
+                            match.currentRange.endColumn
+                        ),
+                        options: {
+                            inlineClassName: 'insert-pair-highlight-current',
+                            stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges
+                        }
+                    });
+                }
+
+                for (var i = 0; i < match.counterpartRanges.length; i++) {
+                    var cr = match.counterpartRanges[i];
+                    nextDecorations.push({
+                        range: new monaco.Range(cr.startLineNumber, cr.startColumn, cr.endLineNumber, cr.endColumn),
+                        options: {
+                            inlineClassName: 'insert-pair-highlight-counterpart',
+                            stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges
+                        }
+                    });
+                }
+
+                var prev = editor.__insertPairDecorations || [];
+                editor.__insertPairDecorations = editor.deltaDecorations(prev, nextDecorations);
+            } catch (e) {
+                clearDecorations();
+            }
+        }
+
+        function scheduleRefresh() {
+            if (editor.__insertPairDebounceTimer) {
+                clearTimeout(editor.__insertPairDebounceTimer);
+            }
+            editor.__insertPairDebounceTimer = setTimeout(function () {
+                editor.__insertPairDebounceTimer = null;
+                refreshHighlights();
+            }, 45);
+        }
+
+        if (typeof editor.onDidCursorSelectionChanged === 'function' || typeof editor.onDidChangeCursorSelection === 'function') {
+            (editor.onDidChangeCursorSelection || editor.onDidCursorSelectionChanged).call(editor, function () {
+                scheduleRefresh();
+            });
+        }
+
+        if (typeof editor.onDidChangeModelContent === 'function') {
+            editor.onDidChangeModelContent(function () {
+                editor.__insertPairCache = null;
+                scheduleRefresh();
+            });
+        }
+
+        if (typeof editor.onDidChangeModel === 'function') {
+            editor.onDidChangeModel(function () {
+                editor.__insertPairCache = null;
+                clearDecorations();
+                scheduleRefresh();
+            });
+        }
+
+        if (typeof editor.onDidFocusEditorText === 'function') {
+            editor.onDidFocusEditorText(function () {
+                refreshHighlights();
+            });
+        }
+
+        if (typeof editor.onDidBlurEditorText === 'function') {
+            editor.onDidBlurEditorText(function () {
+                if (editor.__insertPairDebounceTimer) {
+                    clearTimeout(editor.__insertPairDebounceTimer);
+                    editor.__insertPairDebounceTimer = null;
+                }
+                clearDecorations();
+            });
+        }
+
+        if (typeof editor.onDidDispose === 'function') {
+            editor.onDidDispose(function () {
+                if (editor.__insertPairDebounceTimer) {
+                    clearTimeout(editor.__insertPairDebounceTimer);
+                    editor.__insertPairDebounceTimer = null;
+                }
+                editor.__insertPairCache = null;
+                editor.__insertPairDecorations = null;
+            });
+        }
+    };
 })();
 
 window.updateSqlAutocompleteData = (tables, views, columns, sps, functions) => {
@@ -5695,6 +6308,9 @@ window.registerSqlAutocomplete = (tables, views, columns, sps, functions, dotNet
             if (window.attachQueryBlockExecutor) {
                 window.attachQueryBlockExecutor(editor);
             }
+            if (window.attachInsertPairHighlighter) {
+                window.attachInsertPairHighlighter(editor);
+            }
             if (window.attachSchemaHoverPopup) {
                 window.attachSchemaHoverPopup(editor);
             }
@@ -5925,6 +6541,9 @@ window.configureQueryEditor = function(editorId) {
     }
     if (editor && window.attachQueryBlockExecutor) {
         window.attachQueryBlockExecutor(editor);
+    }
+    if (editor && window.attachInsertPairHighlighter) {
+        window.attachInsertPairHighlighter(editor);
     }
     if (editor && window.attachSchemaHoverPopup) {
         window.attachSchemaHoverPopup(editor);

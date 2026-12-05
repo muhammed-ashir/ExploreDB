@@ -1928,6 +1928,31 @@ a.card.glow-highlight:hover,
     100% { opacity: 0; }
 }
 
+/* INSERT / MERGE column <-> value positional pair highlight in query editor */
+.monaco-editor .insert-pair-highlight-counterpart {
+    background-color: rgba(56, 189, 248, 0.16);
+    border-bottom: 1.5px solid rgba(56, 189, 248, 0.8);
+    border-radius: 2px;
+}
+
+.monaco-editor .insert-pair-highlight-current {
+    background-color: rgba(255, 255, 255, 0.07);
+    border-bottom: 1.5px dotted rgba(148, 163, 184, 0.75);
+    border-radius: 2px;
+}
+
+[data-bs-theme="light"] .monaco-editor .insert-pair-highlight-counterpart {
+    background-color: rgba(13, 110, 253, 0.12);
+    border-bottom: 1.5px solid rgba(13, 110, 253, 0.72);
+    border-radius: 2px;
+}
+
+[data-bs-theme="light"] .monaco-editor .insert-pair-highlight-current {
+    background-color: rgba(15, 23, 42, 0.06);
+    border-bottom: 1.5px dotted rgba(100, 116, 139, 0.7);
+    border-radius: 2px;
+}
+
 /* Redgate-style Schema Hover Card */
 .schema-hover-card {
     position: fixed;
