@@ -3482,27 +3482,7 @@ else
                     {
                         int actualCol = colOrderSnapshot[dIdx];
                         var val = GetRawCellValue(actualIndex, actualCol, colsSnapshot[actualCol]);
-                        if (val != null)
-                        {
-                            if (val is string s) worksheet.Cell(rowIdx + 2, dIdx + 1).Value = s;
-                            else if (val is int iv) worksheet.Cell(rowIdx + 2, dIdx + 1).Value = iv;
-                            else if (val is long lv) worksheet.Cell(rowIdx + 2, dIdx + 1).Value = lv;
-                            else if (val is short sv) worksheet.Cell(rowIdx + 2, dIdx + 1).Value = sv;
-                            else if (val is decimal dv) worksheet.Cell(rowIdx + 2, dIdx + 1).Value = dv;
-                            else if (val is double dub) worksheet.Cell(rowIdx + 2, dIdx + 1).Value = dub;
-                            else if (val is float f) worksheet.Cell(rowIdx + 2, dIdx + 1).Value = f;
-                            else if (val is bool b) worksheet.Cell(rowIdx + 2, dIdx + 1).Value = b;
-                            else if (val is DateTime dt) worksheet.Cell(rowIdx + 2, dIdx + 1).Value = dt;
-                            else if (val is TimeSpan ts) worksheet.Cell(rowIdx + 2, dIdx + 1).Value = ts;
-                            else if (val is byte[] bytes)
-                            {
-                                if (bytes.Length <= 16000)
-                                    worksheet.Cell(rowIdx + 2, dIdx + 1).Value = BinaryDataHelper.ToHexString(bytes, prefix: true);
-                                else
-                                    worksheet.Cell(rowIdx + 2, dIdx + 1).Value = BinaryDataHelper.FormatBinaryForDisplay(bytes);
-                            }
-                            else worksheet.Cell(rowIdx + 2, dIdx + 1).Value = val.ToString();
-                        }
+                        worksheet.Cell(rowIdx + 2, dIdx + 1).Value = ToExcelCellValue(val);
                     }
                 }
 
@@ -3598,30 +3578,7 @@ else
 
                             int actualCol = colOrderSnapshot[dIdx];
                             var val = GetRawCellValue(actualIndex, actualCol, colsSnapshot[actualCol]);
-                            if (val != null)
-                            {
-                                if (val is byte[] bytes)
-                                {
-                                    // Full database saved value as raw 0x... hex string (untruncated)
-                                    writer.Write(BinaryDataHelper.ToHexString(bytes, prefix: true));
-                                }
-                                else if (val is DateTime dt)
-                                {
-                                    writer.Write(EscapeCsvCell(FormatCellValue(dt, actualCol)));
-                                }
-                                else if (val is DateTimeOffset dto)
-                                {
-                                    writer.Write(EscapeCsvCell(FormatCellValue(dto, actualCol)));
-                                }
-                                else if (val is bool b)
-                                {
-                                    writer.Write(b ? "True" : "False");
-                                }
-                                else
-                                {
-                                    writer.Write(EscapeCsvCell(val.ToString() ?? ""));
-                                }
-                            }
+                            writer.Write(FormatCsvCellValue(_tableStore, val, actualCol));
                         }
                         writer.Write("\r\n");
                     }
@@ -3667,6 +3624,51 @@ else
             _exportCts = null;
             StateHasChanged();
         }
+    }
+
+    private static XLCellValue ToExcelCellValue(object? val)
+    {
+        if (val == null || val is DBNull) return "NULL";
+        if (val is string s) return s;
+        if (val is int iv) return iv;
+        if (val is long lv) return lv;
+        if (val is short sv) return sv;
+        if (val is decimal dv) return dv;
+        if (val is double dub) return dub;
+        if (val is float f) return f;
+        if (val is bool b) return b;
+        if (val is DateTime dt) return dt;
+        if (val is TimeSpan ts) return ts;
+        if (val is byte[] bytes)
+        {
+            return bytes.Length <= 16000
+                ? BinaryDataHelper.ToHexString(bytes, prefix: true)
+                : BinaryDataHelper.FormatBinaryForDisplay(bytes);
+        }
+        return val.ToString() ?? string.Empty;
+    }
+
+    private static string FormatCsvCellValue(QueryResultTable? tableStore, object? val, int actualCol)
+    {
+        if (val == null || val is DBNull) return "NULL";
+        if (val is byte[] bytes)
+        {
+            // Full database saved value as raw 0x... hex string (untruncated)
+            return BinaryDataHelper.ToHexString(bytes, prefix: true);
+        }
+        if (val is DateTime dt)
+        {
+            return EscapeCsvCell(FormatSnapshotCellValue(tableStore, dt, actualCol));
+        }
+        if (val is DateTimeOffset dto)
+        {
+            return EscapeCsvCell(FormatSnapshotCellValue(tableStore, dto, actualCol));
+        }
+        if (val is bool b)
+        {
+            return b ? "True" : "False";
+        }
+        return EscapeCsvCell(val.ToString() ?? "");
     }
 
     private static string EscapeCsvCell(string? str)
