@@ -788,6 +788,7 @@ window.formatSql = (code) => {
         var current = '';
         var inQuote = false;
         var inBracket = false;
+        var inDouble = false;
         var parenDepth = 0;
         for (var idx = 0; idx < text.length; idx++) {
             var ch = text[idx];
@@ -801,11 +802,23 @@ window.formatSql = (code) => {
             }
             if (inBracket) {
                 current += ch;
-                if (ch === ']') inBracket = false;
+                if (ch === ']') {
+                    if (text[idx + 1] === ']') { current += ']'; idx++; }
+                    else inBracket = false;
+                }
+                continue;
+            }
+            if (inDouble) {
+                current += ch;
+                if (ch === '"') {
+                    if (text[idx + 1] === '"') { current += '"'; idx++; }
+                    else inDouble = false;
+                }
                 continue;
             }
             if (ch === "'") { inQuote = true; current += ch; continue; }
             if (ch === '[') { inBracket = true; current += ch; continue; }
+            if (ch === '"') { inDouble = true; current += ch; continue; }
             if (ch === '(') { parenDepth++; current += ch; continue; }
             if (ch === ')') { parenDepth--; current += ch; continue; }
             if (ch === ',' && parenDepth === 0) {
@@ -821,56 +834,157 @@ window.formatSql = (code) => {
         return items;
     }
 
-    function findBalancedInClauseOnLine(line) {
+    function hasDisallowedInContent(text) {
         var inQuote = false;
         var inBracket = false;
-        var inLineComment = false;
-        var len = line.length;
+        var inDouble = false;
+        var len = text.length;
         for (var i = 0; i < len; i++) {
-            var ch = line[i];
-            var next = i + 1 < len ? line[i + 1] : '';
-            if (inLineComment) break;
+            var ch = text[i];
+            var next = i + 1 < len ? text[i + 1] : '';
+            if (inQuote) {
+                if (ch === "'") {
+                    if (next === "'") i++;
+                    else inQuote = false;
+                }
+                continue;
+            }
+            if (inBracket) {
+                if (ch === ']') {
+                    if (next === ']') i++;
+                    else inBracket = false;
+                }
+                continue;
+            }
+            if (inDouble) {
+                if (ch === '"') {
+                    if (next === '"') i++;
+                    else inDouble = false;
+                }
+                continue;
+            }
+            if (ch === "'") { inQuote = true; continue; }
+            if (ch === '[') { inBracket = true; continue; }
+            if (ch === '"') { inDouble = true; continue; }
+            if (ch === '-' && next === '-') return true;
+            if (ch === '/' && next === '*') return true;
+
+            if (/[a-zA-Z]/.test(ch) && (i === 0 || !/[a-zA-Z0-9_@#$\]"]/.test(text[i - 1]))) {
+                var m = text.slice(i).match(/^(?:SELECT|WITH|VALUES|CASE|EXEC|EXECUTE)\b/i);
+                if (m) return true;
+            }
+        }
+        return false;
+    }
+
+    function findBalancedInClauseSpan(linesToWrap, startIdx) {
+        var openLine = linesToWrap[startIdx];
+        var inQuote = false;
+        var inBracket = false;
+        var inDouble = false;
+        var inBlockComment = false;
+        var openLen = openLine.length;
+
+        for (var i = 0; i < openLen; i++) {
+            var ch = openLine[i];
+            var next = i + 1 < openLen ? openLine[i + 1] : '';
+            if (inBlockComment) {
+                if (ch === '*' && next === '/') { inBlockComment = false; i++; }
+                continue;
+            }
             if (inQuote) {
                 if (ch === "'") { if (next === "'") i++; else inQuote = false; }
                 continue;
             }
             if (inBracket) {
-                if (ch === ']') inBracket = false;
+                if (ch === ']') { if (next === ']') i++; else inBracket = false; }
                 continue;
             }
-            if (ch === '-' && next === '-') { inLineComment = true; break; }
+            if (inDouble) {
+                if (ch === '"') { if (next === '"') i++; else inDouble = false; }
+                continue;
+            }
+            if (ch === '-' && next === '-') break;
+            if (ch === '/' && next === '*') { inBlockComment = true; i++; continue; }
             if (ch === "'") { inQuote = true; continue; }
             if (ch === '[') { inBracket = true; continue; }
+            if (ch === '"') { inDouble = true; continue; }
 
-            if (i === 0 || !/[a-zA-Z0-9_@#$\]]/.test(line[i - 1])) {
-                var sub = line.slice(i);
+            if (i === 0 || !/[a-zA-Z0-9_@#$\]"]/.test(openLine[i - 1])) {
+                var sub = openLine.slice(i);
                 var m = sub.match(/^(?:NOT\s+)?IN\s*\(/i);
                 if (m) {
-                    var openParenPos = i + m[0].length - 1;
+                    var openParenCol = i + m[0].length - 1;
                     var depth = 0;
-                    var closeParenPos = -1;
                     var q2 = false;
                     var b2 = false;
-                    for (var j = openParenPos; j < len; j++) {
-                        var c2 = line[j];
-                        if (q2) { if (c2 === "'") { if (line[j + 1] === "'") j++; else q2 = false; } continue; }
-                        if (b2) { if (c2 === ']') b2 = false; continue; }
-                        if (c2 === "'") { q2 = true; continue; }
-                        if (c2 === '[') { b2 = true; continue; }
-                        if (c2 === '(') depth++;
-                        else if (c2 === ')') {
-                            depth--;
-                            if (depth === 0) { closeParenPos = j; break; }
+                    var d2 = false;
+                    var bc2 = false;
+
+                    for (var ln = startIdx; ln < linesToWrap.length; ln++) {
+                        var curLn = linesToWrap[ln];
+                        var curLen = curLn.length;
+                        var startCol = (ln === startIdx) ? openParenCol : 0;
+
+                        for (var j = startCol; j < curLen; j++) {
+                            var c2 = curLn[j];
+                            var n2 = j + 1 < curLen ? curLn[j + 1] : '';
+                            if (bc2) {
+                                if (c2 === '*' && n2 === '/') { bc2 = false; j++; }
+                                continue;
+                            }
+                            if (q2) {
+                                if (c2 === "'") { if (n2 === "'") j++; else q2 = false; }
+                                continue;
+                            }
+                            if (b2) {
+                                if (c2 === ']') { if (n2 === ']') j++; else b2 = false; }
+                                continue;
+                            }
+                            if (d2) {
+                                if (c2 === '"') { if (n2 === '"') j++; else d2 = false; }
+                                continue;
+                            }
+                            if (c2 === '-' && n2 === '-') {
+                                return null;
+                            }
+                            if (c2 === '/' && n2 === '*') {
+                                return null;
+                            }
+                            if (c2 === "'") { q2 = true; continue; }
+                            if (c2 === '[') { b2 = true; continue; }
+                            if (c2 === '"') { d2 = true; continue; }
+                            if (c2 === '(') depth++;
+                            else if (c2 === ')') {
+                                depth--;
+                                if (depth === 0) {
+                                    var prefix = openLine.slice(0, openParenCol);
+                                    var suffix = curLn.slice(j + 1);
+                                    var innerText;
+                                    if (ln === startIdx) {
+                                        innerText = curLn.slice(openParenCol + 1, j);
+                                    } else {
+                                        var midParts = [openLine.slice(openParenCol + 1)];
+                                        for (var ml = startIdx + 1; ml < ln; ml++) {
+                                            midParts.push(linesToWrap[ml]);
+                                        }
+                                        midParts.push(curLn.slice(0, j));
+                                        innerText = midParts.join('\n');
+                                    }
+                                    if (hasDisallowedInContent(innerText)) {
+                                        return null;
+                                    }
+                                    return {
+                                        prefix: prefix,
+                                        inner: innerText,
+                                        suffix: suffix,
+                                        endLineIdx: ln
+                                    };
+                                }
+                            }
                         }
                     }
-                    if (closeParenPos > openParenPos) {
-                        var prefix = line.slice(0, openParenPos);
-                        var inner = line.slice(openParenPos + 1, closeParenPos);
-                        var suffix = line.slice(closeParenPos + 1);
-                        if (!/\bSELECT\b/i.test(inner) && inner.indexOf('--') < 0) {
-                            return { prefix: prefix, inner: inner, suffix: suffix };
-                        }
-                    }
+                    return null;
                 }
             }
         }
@@ -883,15 +997,31 @@ window.formatSql = (code) => {
 
         for (var lineIdx = 0; lineIdx < linesToWrap.length; lineIdx++) {
             var curLineText = linesToWrap[lineIdx];
-            var found = findBalancedInClauseOnLine(curLineText);
+            var found = findBalancedInClauseSpan(linesToWrap, lineIdx);
             if (!found) {
                 out.push(curLineText);
                 continue;
             }
 
             var items = splitSqlItemsRespectingParens(found.inner);
+            var hasMultiLineItem = false;
+            for (var ic = 0; ic < items.length; ic++) {
+                if (/[\r\n]/.test(items[ic])) {
+                    hasMultiLineItem = true;
+                    break;
+                }
+            }
+            if (hasMultiLineItem) {
+                for (var rawIdx = lineIdx; rawIdx <= found.endLineIdx; rawIdx++) {
+                    out.push(linesToWrap[rawIdx]);
+                }
+                lineIdx = found.endLineIdx;
+                continue;
+            }
+
             if (items.length <= 1) {
                 out.push(found.prefix.trimEnd() + ' (' + (items.length === 1 ? items[0] : found.inner.trim()) + ')' + found.suffix);
+                lineIdx = found.endLineIdx;
                 continue;
             }
 
@@ -903,30 +1033,31 @@ window.formatSql = (code) => {
                     out.push(multiIndent + items[mi] + (mi < items.length - 1 ? ',' : ''));
                 }
                 out.push(baseLineIndent + ')' + found.suffix);
+                lineIdx = found.endLineIdx;
                 continue;
             }
 
             var singleLine = found.prefix.trimEnd() + ' (' + items.join(', ') + ')' + found.suffix;
             if (singleLine.length <= maxLineLength) {
                 out.push(singleLine);
+                lineIdx = found.endLineIdx;
                 continue;
             }
 
+            // Redgate-aligned multi-line IN wrapping: space after '(', wrapped lines aligned under first item, ')' aligned under '('
             var header = found.prefix.trimEnd() + ' (';
             var openParenIndex = header.lastIndexOf('(');
-            var itemIndent = ' '.repeat(openParenIndex + 1);
-            var curWrappedLine = header;
+            var itemIndent = ' '.repeat(openParenIndex + 2);
+            var closeIndent = ' '.repeat(openParenIndex);
+            var curWrappedLine = header + ' ' + items[0] + ',';
 
-            for (var k = 0; k < items.length; k++) {
+            for (var k = 1; k < items.length; k++) {
                 var itm = items[k];
                 var isLast = (k === items.length - 1);
-                var itmWithSep = isLast ? (itm + ')' + found.suffix) : (itm + ',');
+                var itmWithSep = isLast ? itm : (itm + ',');
+                var testLine = curWrappedLine + ' ' + itmWithSep;
 
-                var testLine = curWrappedLine.endsWith('(')
-                    ? (curWrappedLine + itmWithSep)
-                    : (curWrappedLine + ' ' + itmWithSep);
-
-                if (testLine.length <= maxLineLength || curWrappedLine === header) {
+                if (testLine.length <= maxLineLength) {
                     curWrappedLine = testLine;
                 } else {
                     out.push(curWrappedLine);
@@ -934,9 +1065,9 @@ window.formatSql = (code) => {
                 }
             }
 
-            if (curWrappedLine.trim()) {
-                out.push(curWrappedLine);
-            }
+            out.push(curWrappedLine);
+            out.push(closeIndent + ')' + found.suffix);
+            lineIdx = found.endLineIdx;
         }
 
         return out;

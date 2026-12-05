@@ -124,11 +124,11 @@
                                     <div class="d-flex align-items-center justify-content-between">
                                         <div>
                                             <label class="form-check-label fw-bold d-block mb-1" for="formattingStyleSelect">SQL Formatting Style</label>
-                                            <span class="text-muted small d-block">Choose Redgate-aligned style when formatting SQL queries (Ctrl+K, Ctrl+D / Ctrl+K, Ctrl+Y or Format SQL).</span>
+                                            <span class="text-muted small d-block">Choose the preferred layout when formatting SQL queries (Ctrl+K, Ctrl+D / Ctrl+K, Ctrl+Y or Format SQL).</span>
                                         </div>
                                         <select id="formattingStyleSelect" class="form-select form-select-sm w-auto cursor-pointer" style="min-width: 190px; background-color: var(--app-surface-secondary); color: var(--app-text); border-color: var(--app-border);" value="@UserSettingsService.Settings.FormattingStyle" @onchange="OnFormattingStyleChanged">
-                                            <option value="Default">Default (Redgate)</option>
-                                            <option value="Collapsed">Collapsed (Redgate)</option>
+                                            <option value="Default">Default</option>
+                                            <option value="Collapsed">Collapsed</option>
                                         </select>
                                     </div>
                                 </div>
