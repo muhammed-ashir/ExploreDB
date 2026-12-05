@@ -1948,30 +1948,189 @@ window._oldFormatSql = (code) => {
     });
 };
 
-window.formatSqlEditor = (editorOrId) => {
+function resolveFormatTargetEditor(editorOrId) {
+    if (typeof monaco === 'undefined' || !monaco.editor) return null;
+    if (editorOrId && typeof editorOrId.getModel === 'function') {
+        return editorOrId;
+    }
+    var editorId = typeof editorOrId === 'string' && editorOrId ? editorOrId : 'query-editor';
+    var editors = monaco.editor.getEditors();
+    for (var i = 0; i < editors.length; i++) {
+        var e = editors[i];
+        var container = e.getContainerDomNode();
+        if (container && (container.id === editorId || (container.parentElement && container.parentElement.id === editorId) || (container.closest && container.closest('#' + editorId)))) {
+            return e;
+        }
+    }
+    return editors.length > 0 ? editors[0] : null;
+}
+
+function findEditorByModel(model) {
+    if (!model || typeof monaco === 'undefined' || !monaco.editor) return null;
+    var editors = monaco.editor.getEditors() || [];
+    for (var i = 0; i < editors.length; i++) {
+        if (editors[i] && typeof editors[i].getModel === 'function' && editors[i].getModel() === model) {
+            return editors[i];
+        }
+    }
+    return null;
+}
+
+function getSqlFormatDotNetHelper() {
+    if (window.globalShortcuts && window.globalShortcuts.queryRunnerInstance) {
+        return window.globalShortcuts.queryRunnerInstance;
+    }
+    return window.sqlDotNetHelper || null;
+}
+
+function isQueryRunnerEditorForFormat(editor) {
+    try {
+        if (!editor || typeof editor.getContainerDomNode !== 'function') return false;
+        var container = editor.getContainerDomNode();
+        return !!(container && (
+            container.id === 'query-editor' ||
+            (container.parentElement && container.parentElement.id === 'query-editor') ||
+            (container.closest && container.closest('#query-editor'))
+        ));
+    } catch (e) {
+        return false;
+    }
+}
+
+function shouldValidateSelectionForSyntax(sqlText) {
+    if (!sqlText || !sqlText.trim()) return false;
+    var len = sqlText.length;
+    var i = 0;
+    while (i < len) {
+        var ch = sqlText.charAt(i);
+        if (/\s/.test(ch)) { i++; continue; }
+        if (ch === '-' && i + 1 < len && sqlText.charAt(i + 1) === '-') {
+            i += 2;
+            while (i < len && sqlText.charAt(i) !== '\r' && sqlText.charAt(i) !== '\n') i++;
+            continue;
+        }
+        if (ch === '/' && i + 1 < len && sqlText.charAt(i + 1) === '*') {
+            var depth = 1;
+            i += 2;
+            while (i < len && depth > 0) {
+                if (sqlText.charAt(i) === '/' && i + 1 < len && sqlText.charAt(i + 1) === '*') { depth++; i += 2; }
+                else if (sqlText.charAt(i) === '*' && i + 1 < len && sqlText.charAt(i + 1) === '/') { depth--; i += 2; }
+                else i++;
+            }
+            continue;
+        }
+        break;
+    }
+    if (i >= len) return false;
+    var m = sqlText.slice(i).match(/^([A-Za-z_][A-Za-z0-9_]*)\b([\s\S]*)$/);
+    if (!m) return false;
+    var firstWord = m[1].toUpperCase();
+    if (firstWord === 'SET') {
+        var rest = (m[2] || '').trimStart();
+        if (rest.charAt(0) === '@') return true;
+        return !/^[A-Za-z_\[][A-Za-z0-9_\]\s]*=/.test(rest);
+    }
+    return /^(?:SELECT|WITH|INSERT|UPDATE|DELETE|MERGE|CREATE|ALTER|DROP|TRUNCATE|DECLARE|EXEC|EXECUTE|IF|WHILE|BEGIN|DBCC|USE|GRANT|REVOKE|DENY|BACKUP|RESTORE|PRINT|WAITFOR|THROW|RAISERROR|GO)$/.test(firstWord);
+}
+
+function applySqlFormatMarkers(editor, model, baseLineNumber, baseColumn, errors) {
+    if (!model || !errors || errors.length === 0) return '';
+    var errSeverity = (typeof monaco !== 'undefined' && monaco.MarkerSeverity && monaco.MarkerSeverity.Error)
+        ? monaco.MarkerSeverity.Error
+        : 8;
+    var baseLn = baseLineNumber || 1;
+    var baseCol = baseColumn || 1;
+
+    var markers = errors.map(function (err) {
+        var rawLine = Math.max(1, err.line !== undefined ? err.line : (err.Line || 1));
+        var rawCol = Math.max(1, err.column !== undefined ? err.column : (err.Column || 1));
+        var rawEndLine = Math.max(rawLine, err.endLine !== undefined ? err.endLine : (err.EndLine || rawLine));
+        var rawEndCol = Math.max(1, err.endColumn !== undefined ? err.endColumn : (err.EndColumn || (rawCol + 1)));
+        var msg = err.message !== undefined ? err.message : (err.Message || 'SQL syntax error.');
+
+        var sLine = baseLn + (rawLine - 1);
+        var sCol = rawLine === 1 ? (baseCol + rawCol - 1) : rawCol;
+        var eLine = baseLn + (rawEndLine - 1);
+        var eCol = rawEndLine === 1 ? (baseCol + rawEndCol - 1) : rawEndCol;
+
+        return {
+            severity: errSeverity,
+            source: 'T-SQL Formatter',
+            message: msg,
+            startLineNumber: sLine,
+            startColumn: sCol,
+            endLineNumber: eLine,
+            endColumn: (eLine === sLine) ? Math.max(sCol + 1, eCol) : eCol
+        };
+    });
+
+    if (typeof monaco !== 'undefined' && monaco.editor && typeof monaco.editor.setModelMarkers === 'function') {
+        monaco.editor.setModelMarkers(model, 'tsql-format-syntax', markers);
+    }
+    if (editor) {
+        editor.__hasFormatSyntaxMarkers = true;
+        if (markers.length > 0 && typeof editor.revealLineInCenterIfOutsideViewport === 'function') {
+            editor.revealLineInCenterIfOutsideViewport(markers[0].startLineNumber);
+        }
+    }
+
+    var first = markers[0];
+    var summary = 'Line ' + first.startLineNumber + ', Col ' + first.startColumn + ': ' + first.message;
+    if (markers.length > 1) {
+        var extra = markers.length - 1;
+        summary += ' (+' + extra + ' more syntax ' + (extra === 1 ? 'error' : 'errors') + ')';
+    }
+    return summary;
+}
+
+window.clearSqlFormatMarkers = (editorOrId) => {
+    try {
+        var editor = resolveFormatTargetEditor(editorOrId);
+        if (!editor) return;
+        editor.__hasFormatSyntaxMarkers = false;
+        var model = editor.getModel();
+        if (model && typeof monaco !== 'undefined' && monaco.editor && typeof monaco.editor.setModelMarkers === 'function') {
+            monaco.editor.setModelMarkers(model, 'tsql-format-syntax', []);
+        }
+    } catch (e) { }
+};
+
+async function validateSqlBeforeFormattingAsync(editor, model, codeToFormat, baseLineNumber, baseColumn, isPartialSelection) {
+    var shouldValidate = !isPartialSelection || shouldValidateSelectionForSyntax(codeToFormat);
+    var helper = getSqlFormatDotNetHelper();
+    var isRunner = isQueryRunnerEditorForFormat(editor);
+
+    if (shouldValidate && helper && typeof helper.invokeMethodAsync === 'function') {
+        try {
+            var errors = await helper.invokeMethodAsync('ValidateSqlSyntaxForFormatting', codeToFormat);
+            if (errors && errors.length > 0) {
+                var summary = applySqlFormatMarkers(editor, model, baseLineNumber, baseColumn, errors);
+                if (isRunner) {
+                    try { await helper.invokeMethodAsync('ReportFormatError', summary); } catch (re) { }
+                }
+                return { valid: false, error: summary };
+            }
+        } catch (e) { }
+    }
+
+    if (editor) {
+        editor.__hasFormatSyntaxMarkers = false;
+    }
+    if (model && typeof monaco !== 'undefined' && monaco.editor && typeof monaco.editor.setModelMarkers === 'function') {
+        monaco.editor.setModelMarkers(model, 'tsql-format-syntax', []);
+    }
+    if (isRunner && helper && typeof helper.invokeMethodAsync === 'function') {
+        try { await helper.invokeMethodAsync('ReportFormatError', ''); } catch (re) { }
+    }
+    return { valid: true, error: null };
+}
+
+window.formatSqlEditor = async (editorOrId) => {
     if (!window.sqlFormatter) {
         throw new Error("SQL Formatter is not loaded correctly.");
     }
 
-    var editor = null;
-    if (editorOrId && typeof editorOrId.getModel === 'function') {
-        editor = editorOrId;
-    } else {
-        var editorId = typeof editorOrId === 'string' && editorOrId ? editorOrId : 'query-editor';
-        var editors = monaco.editor.getEditors();
-        for (var i = 0; i < editors.length; i++) {
-            var e = editors[i];
-            var container = e.getContainerDomNode();
-            if (container && (container.id === editorId || (container.parentElement && container.parentElement.id === editorId) || (container.closest && container.closest('#' + editorId)))) {
-                editor = e;
-                break;
-            }
-        }
-        if (!editor && editors.length > 0) {
-            editor = editors[0];
-        }
-    }
-
+    var editor = resolveFormatTargetEditor(editorOrId);
     if (!editor) {
         throw new Error("Editor not found.");
     }
@@ -1981,10 +2140,35 @@ window.formatSqlEditor = (editorOrId) => {
     var hasSelection = selection && !selection.isEmpty();
 
     var codeToFormat = hasSelection ? model.getValueInRange(selection) : editor.getValue();
-    if (!codeToFormat || !codeToFormat.trim()) return;
+    if (!codeToFormat || !codeToFormat.trim()) {
+        window.clearSqlFormatMarkers(editor);
+        return null;
+    }
 
-    var formatted = window.formatSql(codeToFormat);
     var rangeToReplace = hasSelection ? selection : model.getFullModelRange();
+    var validation = await validateSqlBeforeFormattingAsync(
+        editor,
+        model,
+        codeToFormat,
+        rangeToReplace.startLineNumber,
+        rangeToReplace.startColumn,
+        hasSelection
+    );
+    if (!validation.valid) {
+        return validation.error;
+    }
+
+    var formatted;
+    try {
+        formatted = window.formatSql(codeToFormat);
+    } catch (fmtErr) {
+        var msg = (fmtErr && fmtErr.message ? fmtErr.message : String(fmtErr)).split('\n')[0].replace(/^Error:\s*/i, '').trim();
+        var helper = getSqlFormatDotNetHelper();
+        if (isQueryRunnerEditorForFormat(editor) && helper && typeof helper.invokeMethodAsync === 'function') {
+            try { await helper.invokeMethodAsync('ReportFormatError', msg); } catch (re) { }
+        }
+        return msg;
+    }
 
     editor.pushUndoStop();
     editor.executeEdits('formatter', [{
@@ -1993,6 +2177,7 @@ window.formatSqlEditor = (editorOrId) => {
         forceMoveMarkers: true
     }]);
     editor.pushUndoStop();
+    return null;
 };
 
 window.getQueryExecutionInput = (editorId) => {
@@ -3044,9 +3229,12 @@ window.ensureSqlFormattingProviderRegistered = function () {
 
     if (typeof monaco.languages.registerDocumentFormattingEditProvider === 'function') {
         monaco.languages.registerDocumentFormattingEditProvider('sql', {
-            provideDocumentFormattingEdits: function (model) {
+            provideDocumentFormattingEdits: async function (model) {
                 var fullText = model.getValue();
                 if (!fullText || !fullText.trim()) return [];
+                var ed = findEditorByModel(model);
+                var check = await validateSqlBeforeFormattingAsync(ed, model, fullText, 1, 1, false);
+                if (!check.valid) return [];
                 var formatted = window.formatSql(fullText);
                 return [{
                     range: model.getFullModelRange(),
@@ -3057,9 +3245,12 @@ window.ensureSqlFormattingProviderRegistered = function () {
     }
     if (typeof monaco.languages.registerDocumentRangeFormattingEditProvider === 'function') {
         monaco.languages.registerDocumentRangeFormattingEditProvider('sql', {
-            provideDocumentRangeFormattingEdits: function (model, range) {
+            provideDocumentRangeFormattingEdits: async function (model, range) {
                 var selText = model.getValueInRange(range);
                 if (!selText || !selText.trim()) return [];
+                var ed = findEditorByModel(model);
+                var check = await validateSqlBeforeFormattingAsync(ed, model, selText, range.startLineNumber, range.startColumn, true);
+                if (!check.valid) return [];
                 var formatted = window.formatSql(selText);
                 return [{
                     range: range,
@@ -5626,7 +5817,7 @@ window.registerSqlAutocomplete = (tables, views, columns, sps, functions, dotNet
                             try {
                                 var model = ed.getModel();
                                 if (model && model.getLanguageId() === 'sql') {
-                                    window.formatSqlEditor(ed);
+                                    Promise.resolve(window.formatSqlEditor(ed)).catch(function () { });
                                 } else {
                                     ed.trigger('keyboard', 'editor.action.formatDocument', null);
                                 }
@@ -5676,6 +5867,14 @@ window.registerSqlAutocomplete = (tables, views, columns, sps, functions, dotNet
                             if (ctx) {
                                 editor.trigger('focus', 'editor.action.triggerSuggest', {});
                             }
+                        }
+                    } catch (err) { }
+                });
+
+                editor.onDidChangeModelContent(function() {
+                    try {
+                        if (editor.__hasFormatSyntaxMarkers) {
+                            window.clearSqlFormatMarkers(editor);
                         }
                     } catch (err) { }
                 });

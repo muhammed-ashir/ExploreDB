@@ -86,7 +86,7 @@
     {
         <div class="alert alert-danger alert-dismissible fade show shadow-sm mb-2 flex-shrink-0" role="alert">
             <i class="bi bi-exclamation-triangle-fill me-2"></i><strong>Format Error:</strong> @FormatError
-            <button type="button" class="btn-close" @onclick="() => FormatError = null" aria-label="Close"></button>
+            <button type="button" class="btn-close" @onclick="DismissFormatErrorAsync" aria-label="Close"></button>
         </div>
     }
 
@@ -279,6 +279,13 @@
                 </div>
 
                 <div class="card-body p-0 d-flex flex-column flex-grow-1" style="min-height: 0; overflow: hidden;">
+                    @if (!string.IsNullOrEmpty(FormatError) && IsEditorFullScreen)
+                    {
+                        <div class="alert alert-danger alert-dismissible fade show shadow-sm m-2 mb-1 py-2 flex-shrink-0" role="alert">
+                            <i class="bi bi-exclamation-triangle-fill me-2"></i><strong>Format Error:</strong> @FormatError
+                            <button type="button" class="btn-close" style="padding: 0.65rem;" @onclick="DismissFormatErrorAsync" aria-label="Close"></button>
+                        </div>
+                    }
                     <div id="query-editor-wrapper" class="@(!ActiveTab.HasExecuted || IsMinimized || IsEditorFullScreen ? "flex-grow-1" : "")" style="@(!ActiveTab.HasExecuted || IsMinimized || IsEditorFullScreen ? "height: 100%;" : (_customEditorHeight.HasValue ? $"height: {_customEditorHeight.Value}px;" : "height: 180px;")) width: 100%; display: block; overflow: hidden; min-height: 120px;">
                         @if (QueryStateService.Initialized && _isMonacoLoaded)
                         {
@@ -1440,6 +1447,8 @@
 
     private async Task ClearQueryAsync()
     {
+        FormatError = null;
+        await ClearSqlFormatMarkersAsync();
         if (_editor != null)
         {
             await _editor.SetValue("");
@@ -1711,6 +1720,9 @@
     private async Task SwitchTabAsync(Guid tabId)
     {
         if (QueryStateService.ActiveTabId == tabId) return;
+
+        FormatError = null;
+        _ = ClearSqlFormatMarkersAsync();
         
         var currentTab = QueryStateService.Tabs.FirstOrDefault(t => t.Id == QueryStateService.ActiveTabId);
         if (currentTab != null && _editor != null)
@@ -2291,6 +2303,11 @@
 
     private void EditorOnDidChangeModelContent(ModelContentChangedEvent e)
     {
+        if (!string.IsNullOrEmpty(FormatError))
+        {
+            FormatError = null;
+            _ = ClearSqlFormatMarkersAsync();
+        }
         if (_saveDebounceTimer == null)
         {
             _saveDebounceTimer = new System.Timers.Timer(500);
@@ -2324,12 +2341,46 @@
         catch { }
     }
 
+    [JSInvokable]
+    public IReadOnlyList<SqlSyntaxErrorInfo> ValidateSqlSyntaxForFormatting(string sql)
+        => SqlSyntaxValidator.Validate(sql);
+
+    [JSInvokable]
+    public void ReportFormatError(string? message)
+    {
+        var normalized = string.IsNullOrWhiteSpace(message) ? null : message;
+        if (!string.Equals(FormatError, normalized, StringComparison.Ordinal))
+        {
+            FormatError = normalized;
+            StateHasChanged();
+        }
+    }
+
+    private async Task ClearSqlFormatMarkersAsync()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("clearSqlFormatMarkers", "query-editor");
+        }
+        catch { }
+    }
+
+    private async Task DismissFormatErrorAsync()
+    {
+        FormatError = null;
+        await ClearSqlFormatMarkersAsync();
+    }
+
     private async Task FormatSqlAsync()
     {
         FormatError = null;
         try
         {
-            await JS.InvokeVoidAsync("formatSqlEditor", "query-editor");
+            var errMsg = await JS.InvokeAsync<string?>("formatSqlEditor", "query-editor");
+            if (!string.IsNullOrWhiteSpace(errMsg))
+            {
+                FormatError = errMsg;
+            }
         }
         catch (Exception ex)
         {

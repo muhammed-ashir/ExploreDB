@@ -76,7 +76,7 @@
     {
         <div class="alert alert-danger alert-dismissible fade show shadow-sm mb-2 flex-shrink-0" role="alert">
             <i class="bi bi-exclamation-triangle-fill me-2"></i><strong>Format Error:</strong> @FormatError
-            <button type="button" class="btn-close" @onclick="() => FormatError = null" aria-label="Close"></button>
+            <button type="button" class="btn-close" @onclick="DismissFormatErrorAsync" aria-label="Close"></button>
         </div>
     }
 
@@ -925,6 +925,11 @@
 
     private void EditorOnDidChangeModelContent(ModelContentChangedEvent e)
     {
+        if (!string.IsNullOrEmpty(FormatError))
+        {
+            FormatError = null;
+            _ = ClearSqlFormatMarkersAsync();
+        }
         if (_saveDebounceTimer == null)
         {
             _saveDebounceTimer = new System.Timers.Timer(500);
@@ -1124,6 +1129,8 @@
 
     private async Task ClearQueryAsync()
     {
+        FormatError = null;
+        await ClearSqlFormatMarkersAsync();
         if (_editor != null)
         {
             await _editor.SetValue("");
@@ -1135,12 +1142,46 @@
         ShowClearConfirmation = false;
     }
 
+    [JSInvokable]
+    public IReadOnlyList<SqlSyntaxErrorInfo> ValidateSqlSyntaxForFormatting(string sql)
+        => SqlSyntaxValidator.Validate(sql);
+
+    [JSInvokable]
+    public void ReportFormatError(string? message)
+    {
+        var normalized = string.IsNullOrWhiteSpace(message) ? null : message;
+        if (!string.Equals(FormatError, normalized, StringComparison.Ordinal))
+        {
+            FormatError = normalized;
+            StateHasChanged();
+        }
+    }
+
+    private async Task ClearSqlFormatMarkersAsync()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("clearSqlFormatMarkers", "query-editor");
+        }
+        catch { }
+    }
+
+    private async Task DismissFormatErrorAsync()
+    {
+        FormatError = null;
+        await ClearSqlFormatMarkersAsync();
+    }
+
     private async Task FormatSqlAsync()
     {
         FormatError = null;
         try
         {
-            await JS.InvokeVoidAsync("formatSqlEditor", "query-editor");
+            var errMsg = await JS.InvokeAsync<string?>("formatSqlEditor", "query-editor");
+            if (!string.IsNullOrWhiteSpace(errMsg))
+            {
+                FormatError = errMsg;
+            }
         }
         catch (Exception ex)
         {
