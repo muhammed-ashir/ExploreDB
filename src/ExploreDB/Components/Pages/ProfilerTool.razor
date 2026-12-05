@@ -1213,7 +1213,7 @@
 
     private bool CanStartLiveTrace => !string.IsNullOrEmpty(_selectedConnectionString) && !string.IsNullOrWhiteSpace(_selectedDatabase) && !Profiler.IsStreaming;
 
-    private string CurrentInspectorSql => _selectedEvent?.TextData ?? _selectedAggregate?.NormalizedText ?? string.Empty;
+    private string CurrentInspectorSql => XEventParser.CleanNullChars(_selectedEvent?.TextData ?? _selectedAggregate?.NormalizedText) ?? string.Empty;
 
     private List<SavedConnection> _availableConnections = new();
     private string _selectedConnectionString = string.Empty;
@@ -1893,7 +1893,7 @@
         _selectedEvent = null;
         _activeInspectorTab = InspectorTab.Sql;
 
-        await UpdateMonacoTextAsync(agg.NormalizedText);
+        await UpdateMonacoTextAsync(CurrentInspectorSql);
     }
 
     private void SortAggregates(AggregateSortColumn column)

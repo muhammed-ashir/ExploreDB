@@ -34,6 +34,12 @@ public static partial class QueryNormalizer
         if (string.IsNullOrWhiteSpace(rawSql))
             return string.Empty;
 
+        if (rawSql.IndexOf('\0') >= 0)
+            rawSql = rawSql.Replace("\0", string.Empty);
+
+        if (string.IsNullOrWhiteSpace(rawSql))
+            return string.Empty;
+
         // 1. Remove comments
         string result = BlockCommentsRegex.Replace(rawSql, " ");
         result = LineCommentsRegex.Replace(result, " ");

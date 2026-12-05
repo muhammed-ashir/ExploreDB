@@ -28,8 +28,8 @@ public static class XEventParser
         long writes = GetLong(rawEvent, "writes");
         long rowCount = GetLong(rawEvent, "row_count");
 
-        // Read query text (try 'statement' in fields first, then 'sql_text' in actions)
-        string? textData = GetString(rawEvent, "statement") ?? GetString(rawEvent, "sql_text");
+        // Read query text (try 'statement', then 'batch_text', then 'sql_text')
+        string? textData = GetFirstNonEmptyString(rawEvent, "statement", "batch_text", "sql_text");
 
         // Read context from actions or fields
         string? dbName = GetString(rawEvent, "database_name") ?? fallbackDatabaseName;
@@ -37,7 +37,7 @@ public static class XEventParser
         int? spid = GetInt(rawEvent, "session_id");
         string? appName = GetString(rawEvent, "client_app_name");
         string? hostName = GetString(rawEvent, "client_hostname");
-        string? ntUser = GetString(rawEvent, "nt_username") ?? GetString(rawEvent, "server_principal_name") ?? GetString(rawEvent, "username");
+        string? ntUser = GetFirstNonEmptyString(rawEvent, "nt_username", "server_principal_name", "username");
         long? txId = GetNullableLong(rawEvent, "transaction_id");
 
         // Read errors or deadlocks
@@ -60,11 +60,11 @@ public static class XEventParser
         var customFields = new Dictionary<string, object?>(rawEvent.Fields.Count + rawEvent.Actions.Count);
         foreach (var kvp in rawEvent.Fields)
         {
-            customFields[kvp.Key] = kvp.Value;
+            customFields[kvp.Key] = kvp.Value is string strVal ? CleanNullChars(strVal) : kvp.Value;
         }
         foreach (var kvp in rawEvent.Actions)
         {
-            customFields[kvp.Key] = kvp.Value;
+            customFields[kvp.Key] = kvp.Value is string strVal ? CleanNullChars(strVal) : kvp.Value;
         }
 
         return new TraceEvent
@@ -111,15 +111,39 @@ public static class XEventParser
         };
     }
 
+    private static string? GetFirstNonEmptyString(IXEvent evt, params string[] keys)
+    {
+        foreach (var key in keys)
+        {
+            string? value = GetString(evt, key);
+            if (!string.IsNullOrWhiteSpace(value))
+                return value;
+        }
+
+        return null;
+    }
+
     private static string? GetString(IXEvent evt, string key)
     {
         if (evt.Fields.TryGetValue(key, out var val) && val != null)
-            return val.ToString();
+            return CleanNullChars(val.ToString());
 
         if (evt.Actions.TryGetValue(key, out val) && val != null)
-            return val.ToString();
+            return CleanNullChars(val.ToString());
 
         return null;
+    }
+
+    /// <summary>
+    /// Removes null terminators ('\0') emitted by SQL Server Extended Events buffers so UI viewers
+    /// such as Monaco do not render trailing [NUL] control glyphs.
+    /// </summary>
+    internal static string? CleanNullChars(string? value)
+    {
+        if (string.IsNullOrEmpty(value) || value.IndexOf('\0') < 0)
+            return value;
+
+        return value.Replace("\0", string.Empty);
     }
 
     private static long GetLong(IXEvent evt, string key)
