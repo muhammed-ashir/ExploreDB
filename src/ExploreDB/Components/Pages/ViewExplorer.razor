@@ -186,28 +186,8 @@ else
             if (string.IsNullOrWhiteSpace(SearchTerm))
                 return SchemaService.Views;
 
-            var searchTerm = CaseSensitive ? SearchTerm : SearchTerm.ToLower();
-
             return SchemaService.Views.Where(t =>
-            {
-                var viewName = CaseSensitive ? t.Name : t.Name.ToLower();
-                var schemaName = CaseSensitive ? t.Schema : t.Schema.ToLower();
-
-                if (ExactMatch)
-                {
-                    // Exact match: entire name must match search term
-                    return viewName == searchTerm || schemaName == searchTerm;
-                }
-                else if (MatchWholeWord)
-                {
-                    return viewName.Split(' ', '.', '_').Contains(searchTerm) ||
-                           schemaName.Split(' ', '.', '_').Contains(searchTerm);
-                }
-                else
-                {
-                    return viewName.Contains(searchTerm) || schemaName.Contains(searchTerm);
-                }
-            });
+                SchemaObjectSearchHelper.Matches(t.Name, t.Schema, SearchTerm, CaseSensitive, MatchWholeWord, ExactMatch));
         }
     }
 

@@ -185,22 +185,8 @@ else
             if (string.IsNullOrWhiteSpace(SearchTerm))
                 return SchemaService.StoredProcedures;
 
-            var searchTerm = CaseSensitive ? SearchTerm : SearchTerm.ToLower();
-
             return SchemaService.StoredProcedures.Where(sp =>
-            {
-                var spName   = CaseSensitive ? sp.Name   : sp.Name.ToLower();
-                var schema   = CaseSensitive ? sp.Schema : sp.Schema.ToLower();
-
-                if (ExactMatch)
-                    return spName == searchTerm || schema == searchTerm;
-
-                if (MatchWholeWord)
-                    return spName.Split(' ', '.', '_').Contains(searchTerm) ||
-                           schema.Split(' ', '.', '_').Contains(searchTerm);
-
-                return spName.Contains(searchTerm) || schema.Contains(searchTerm);
-            });
+                SchemaObjectSearchHelper.Matches(sp.Name, sp.Schema, SearchTerm, CaseSensitive, MatchWholeWord, ExactMatch));
         }
     }
 

@@ -184,22 +184,8 @@ else
             if (string.IsNullOrWhiteSpace(SearchTerm))
                 return SchemaService.Functions;
 
-            var searchTerm = CaseSensitive ? SearchTerm : SearchTerm.ToLower();
-
             return SchemaService.Functions.Where(fn =>
-            {
-                var fnName   = CaseSensitive ? fn.Name   : fn.Name.ToLower();
-                var schema   = CaseSensitive ? fn.Schema : fn.Schema.ToLower();
-
-                if (ExactMatch)
-                    return fnName == searchTerm || schema == searchTerm;
-
-                if (MatchWholeWord)
-                    return fnName.Split(' ', '.', '_').Contains(searchTerm) ||
-                           schema.Split(' ', '.', '_').Contains(searchTerm);
-
-                return fnName.Contains(searchTerm) || schema.Contains(searchTerm);
-            });
+                SchemaObjectSearchHelper.Matches(fn.Name, fn.Schema, SearchTerm, CaseSensitive, MatchWholeWord, ExactMatch));
         }
     }
 

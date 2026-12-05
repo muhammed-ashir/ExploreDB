@@ -213,22 +213,8 @@ else
             if (string.IsNullOrWhiteSpace(SearchTerm))
                 return baseTypes;
 
-            var searchTerm = CaseSensitive ? SearchTerm : SearchTerm.ToLower();
-
             return baseTypes.Where(t =>
-            {
-                var typeName = CaseSensitive ? t.Name   : t.Name.ToLower();
-                var schema   = CaseSensitive ? t.Schema : t.Schema.ToLower();
-
-                if (ExactMatch)
-                    return typeName == searchTerm || schema == searchTerm;
-
-                if (MatchWholeWord)
-                    return typeName.Split(' ', '.', '_').Contains(searchTerm) ||
-                           schema.Split(' ', '.', '_').Contains(searchTerm);
-
-                return typeName.Contains(searchTerm) || schema.Contains(searchTerm);
-            });
+                SchemaObjectSearchHelper.Matches(t.Name, t.Schema, SearchTerm, CaseSensitive, MatchWholeWord, ExactMatch));
         }
     }
 
