@@ -6,8 +6,8 @@ namespace ExploreDB.Services;
 
 public class UserSettings
 {
-    public bool AutoGenerateAliases { get; set; } = true;
-    public bool UseAsKeyword { get; set; } = true;
+    public bool AutoGenerateAliases { get; set; } = false;
+    public bool UseAsKeyword { get; set; } = false;
     public bool KeepInClauseOnSingleLine { get; set; } = true;
     public string FormattingStyle { get; set; } = "Default";
     public string DisplayName { get; set; } = "";

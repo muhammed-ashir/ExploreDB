@@ -4788,9 +4788,9 @@ window.registerSqlAutocomplete = (tables, views, columns, sps, functions, dotNet
                 }
             }
 
-            var autoAlias = (window.userSettings ? window.userSettings.autoGenerateAliases !== false : true) &&
+            var autoAlias = !!(window.userSettings && (window.userSettings.autoGenerateAliases === true || window.userSettings.AutoGenerateAliases === true)) &&
                             (lastTableKeyword === 'join' || (lastTableKeyword === 'from' && !isSingleTableDeleteTarget));
-            var useAs = window.userSettings ? window.userSettings.useAsKeyword !== false : true;
+            var useAs = !!(window.userSettings && (window.userSettings.useAsKeyword === true || window.userSettings.UseAsKeyword === true));
 
             var existingAliases = new Set();
             if (autoAlias) {
@@ -7406,8 +7406,8 @@ window.toggleQueryEditorComment = function (editorId) {
 };
 
 window.userSettings = {
-    autoGenerateAliases: true,
-    useAsKeyword: true,
+    autoGenerateAliases: false,
+    useAsKeyword: false,
     keepInClauseOnSingleLine: true,
     formattingStyle: 'Default'
 };
