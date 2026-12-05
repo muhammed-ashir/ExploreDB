@@ -307,7 +307,7 @@
     {
         <div class="@(IsFullScreen ? "position-fixed top-0 start-0 w-100 h-100 p-3" : IsMinimized ? "flex-shrink-0" : "flex-grow-1 d-flex flex-column overflow-hidden")" 
              style="@(IsFullScreen ? "background-color: var(--app-bg); z-index: 9999;" : IsMinimized ? "" : "min-height: 0;")">
-            <div class="card shadow-sm d-flex flex-column h-100" style="@(IsFullScreen ? "height: 100%;" : IsMinimized ? "border-bottom-left-radius: 0; border-bottom-right-radius: 0;" : "min-height: 0;") background-color: var(--app-surface); color: var(--app-text); border: 1px solid var(--app-border); overflow: hidden;">
+            <div class="card shadow-sm d-flex flex-column h-100" @onmousedown="OnResultsCardMouseDown" style="@(IsFullScreen ? "height: 100%;" : IsMinimized ? "border-bottom-left-radius: 0; border-bottom-right-radius: 0;" : "min-height: 0;") background-color: var(--app-surface); color: var(--app-text); border: 1px solid var(--app-border); overflow: hidden;">
                 <div class="card-header p-0 d-flex justify-content-between align-items-center flex-shrink-0" style="border-bottom: 1px solid var(--app-border); background-color: var(--app-surface-secondary); height: 26px; min-height: 26px; max-height: 26px;">
                     <div class="d-flex align-items-center flex-grow-1 overflow-hidden">
                         <ul class="nav nav-tabs border-bottom-0 h-100 align-items-center" style="border-color: var(--app-border); margin-bottom: 0;">
@@ -360,6 +360,7 @@
                             bool isHiddenActive = !_isSearchOpen && hasSearchFilter;
                             <button class="btn btn-sm d-flex align-items-center gap-1 me-1 @(isHighlighted ? "btn-primary text-white border-0" : "btn-outline-secondary border-0") @(isHiddenActive ? "search-filter-active-pulse" : (isHighlighted ? "shadow-sm" : ""))" 
                                     style="@(isHighlighted ? "" : "color: var(--app-text);") height: 22px; font-size: 0.75rem; padding: 1px 7px;" 
+                                    @onmousedown:stopPropagation="true"
                                     @onclick="ToggleSearch" 
                                     title="@(isHiddenActive ? "Filter active — click to show search box" : "Find in results (Ctrl+F)")">
                                 <i class="bi bi-search" style="font-size: 0.72rem;"></i>
@@ -416,6 +417,7 @@
                                     @if (_isSearchOpen)
                                     {
                                         <div class="position-absolute shadow-lg rounded-pill d-flex align-items-center px-2 py-1 gap-2" 
+                                             @onmousedown:stopPropagation="true"
                                              style="top: 10px; right: 20px; z-index: 1050; background: var(--app-surface); border: 1px solid var(--app-border); backdrop-filter: blur(8px); box-shadow: 0 4px 20px rgba(0,0,0,0.35);">
                                             <i class="bi bi-search text-muted small ms-1"></i>
                                             @if (HasActiveColumnSearchScope)
@@ -991,18 +993,33 @@
         await FocusResultsSearchInputAsync(selectText: true);
     }
 
+    private void HideSearchIfOpen()
+    {
+        if (!_isSearchOpen) return;
+        _isSearchOpen = false;
+        if (string.IsNullOrEmpty(_globalSearchTerm))
+        {
+            ClearColumnSearchScope();
+        }
+    }
+
+    private void OnResultsCardMouseDown(MouseEventArgs e)
+    {
+        if (e.Button == 0 && _isSearchOpen)
+        {
+            HideSearchIfOpen();
+        }
+    }
+
     private async Task ToggleSearch()
     {
-        _isSearchOpen = !_isSearchOpen;
-        if (!_isSearchOpen)
+        if (_isSearchOpen)
         {
-            if (string.IsNullOrEmpty(_globalSearchTerm))
-            {
-                ClearColumnSearchScope();
-            }
+            HideSearchIfOpen();
         }
         else
         {
+            _isSearchOpen = true;
             await Task.Delay(50);
             await FocusResultsSearchInputAsync(selectText: !string.IsNullOrEmpty(_globalSearchTerm));
         }

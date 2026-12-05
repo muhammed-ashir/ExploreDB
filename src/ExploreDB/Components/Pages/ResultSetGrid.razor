@@ -386,7 +386,7 @@ else
                     <i class="bi bi-calculator text-muted"></i>
                     <span>Show aggregate result</span>
                 </button>
-                <button class="dropdown-item px-3 py-1 d-flex align-items-center gap-2 grid-ctx-btn" type="button" @onclick="SearchInContextColumnAsync">
+                <button class="dropdown-item px-3 py-1 d-flex align-items-center gap-2 grid-ctx-btn" type="button" @onclick="SearchInContextColumnAsync" @onmousedown:stopPropagation="true">
                     <i class="bi bi-search text-muted"></i>
                     <span>Search in this column</span>
                 </button>
