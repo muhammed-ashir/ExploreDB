@@ -5766,7 +5766,9 @@ window.configureQueryEditor = function(editorId) {
         currentAnchor: null,
         currentData: null,
         activeTab: 'columns',
-        globalEscAttached: false
+        globalEscAttached: false,
+        isPointerInside: false,
+        columnFilter: ''
     };
 
     function isMainQueryEditor(editor) {
@@ -5826,16 +5828,32 @@ window.configureQueryEditor = function(editorId) {
         }
     }
 
+    function isHoverCardInputFocused() {
+        return !!(hoverState.isVisible && hoverState.colSearchInputEl && typeof document !== 'undefined' && document.activeElement === hoverState.colSearchInputEl);
+    }
+
+    function updateColumnSearchClearVisibility() {
+        if (!hoverState.colSearchClearBtnEl || !hoverState.colSearchInputEl) return;
+        hoverState.colSearchClearBtnEl.style.display = hoverState.colSearchInputEl.value ? 'inline-flex' : 'none';
+    }
+
     function hideHoverCardImmediate() {
         cancelDwellTimer();
         cancelHideTimer();
         hoverState.requestSeq++;
         hoverState.isVisible = false;
+        hoverState.isPointerInside = false;
         hoverState.activeKey = null;
         hoverState.currentEditor = null;
         hoverState.currentAnchor = null;
         hoverState.currentData = null;
+        hoverState.columnFilter = '';
+        if (hoverState.colSearchInputEl) {
+            hoverState.colSearchInputEl.value = '';
+        }
+        updateColumnSearchClearVisibility();
         if (hoverState.cardEl) {
+            hoverState.cardEl.setAttribute('data-visible', 'false');
             hoverState.cardEl.style.display = 'none';
         }
     }
@@ -5843,6 +5861,7 @@ window.configureQueryEditor = function(editorId) {
     function scheduleHideHoverCard(delayMs) {
         cancelHideTimer();
         hoverState.hideTimer = setTimeout(function () {
+            if (isHoverCardInputFocused()) return;
             hideHoverCardImmediate();
         }, delayMs || 220);
     }
@@ -5854,6 +5873,7 @@ window.configureQueryEditor = function(editorId) {
         var card = document.createElement('div');
         card.id = 'exploredb-schema-hover-card';
         card.className = 'schema-hover-card';
+        card.setAttribute('data-visible', 'false');
         card.style.display = 'none';
 
         var header = document.createElement('div');
@@ -5904,8 +5924,33 @@ window.configureQueryEditor = function(editorId) {
         scriptTabBtn.className = 'schema-hover-tab-btn';
         scriptTabBtn.textContent = 'Definition';
 
+        var colSearchWrap = document.createElement('div');
+        colSearchWrap.className = 'schema-hover-col-search';
+        colSearchWrap.style.display = 'none';
+
+        var colSearchIcon = document.createElement('i');
+        colSearchIcon.className = 'bi bi-search';
+
+        var colSearchInput = document.createElement('input');
+        colSearchInput.type = 'text';
+        colSearchInput.className = 'schema-hover-col-search-input';
+        colSearchInput.placeholder = 'Search column...';
+        colSearchInput.setAttribute('aria-label', 'Search columns');
+
+        var colSearchClearBtn = document.createElement('button');
+        colSearchClearBtn.type = 'button';
+        colSearchClearBtn.className = 'schema-hover-col-search-clear';
+        colSearchClearBtn.title = 'Clear (Esc)';
+        colSearchClearBtn.textContent = '\u00D7';
+        colSearchClearBtn.style.display = 'none';
+
+        colSearchWrap.appendChild(colSearchIcon);
+        colSearchWrap.appendChild(colSearchInput);
+        colSearchWrap.appendChild(colSearchClearBtn);
+
         tabs.appendChild(colTabBtn);
         tabs.appendChild(scriptTabBtn);
+        tabs.appendChild(colSearchWrap);
 
         var body = document.createElement('div');
         body.className = 'schema-hover-body custom-scrollbar-light';
@@ -5916,14 +5961,64 @@ window.configureQueryEditor = function(editorId) {
         document.body.appendChild(card);
 
         card.addEventListener('mouseenter', function () {
+            hoverState.isPointerInside = true;
             cancelHideTimer();
             cancelDwellTimer();
         });
         card.addEventListener('mouseleave', function () {
+            hoverState.isPointerInside = false;
+            if (isHoverCardInputFocused()) return;
             scheduleHideHoverCard(220);
         });
         card.addEventListener('mousedown', function (e) {
             e.stopPropagation();
+        });
+
+        colSearchInput.addEventListener('input', function () {
+            hoverState.columnFilter = colSearchInput.value || '';
+            updateColumnSearchClearVisibility();
+            renderHoverColumnsTable(true);
+        });
+
+        colSearchInput.addEventListener('keydown', function (ev) {
+            if (ev.key === 'Escape') {
+                ev.preventDefault();
+                ev.stopPropagation();
+                if (colSearchInput.value) {
+                    hoverState.columnFilter = '';
+                    colSearchInput.value = '';
+                    updateColumnSearchClearVisibility();
+                    renderHoverColumnsTable(true);
+                } else {
+                    var edToFocus = hoverState.currentEditor;
+                    hideHoverCardImmediate();
+                    if (edToFocus && typeof edToFocus.focus === 'function') {
+                        edToFocus.focus();
+                    }
+                }
+            }
+        });
+
+        colSearchInput.addEventListener('blur', function () {
+            setTimeout(function () {
+                if (hoverState.isVisible && !hoverState.isPointerInside &&
+                    (!hoverState.cardEl || !hoverState.cardEl.contains(document.activeElement))) {
+                    scheduleHideHoverCard(140);
+                }
+            }, 80);
+        });
+
+        colSearchClearBtn.addEventListener('mousedown', function (e) {
+            e.preventDefault();
+            e.stopPropagation();
+        });
+
+        colSearchClearBtn.addEventListener('click', function () {
+            hoverState.columnFilter = '';
+            colSearchInput.value = '';
+            updateColumnSearchClearVisibility();
+            renderHoverColumnsTable(true);
+            colSearchInput.focus();
         });
 
         colTabBtn.addEventListener('click', function () {
@@ -5959,6 +6054,10 @@ window.configureQueryEditor = function(editorId) {
             hoverState.globalEscAttached = true;
             document.addEventListener('keydown', function (ev) {
                 if (ev.key === 'Escape' && hoverState.isVisible) {
+                    if (isHoverCardInputFocused() && hoverState.colSearchInputEl.value) {
+                        return;
+                    }
+                    ev.stopPropagation();
                     hideHoverCardImmediate();
                 }
             });
@@ -5971,6 +6070,9 @@ window.configureQueryEditor = function(editorId) {
         hoverState.tabsEl = tabs;
         hoverState.colTabBtnEl = colTabBtn;
         hoverState.scriptTabBtnEl = scriptTabBtn;
+        hoverState.colSearchWrapEl = colSearchWrap;
+        hoverState.colSearchInputEl = colSearchInput;
+        hoverState.colSearchClearBtnEl = colSearchClearBtn;
         hoverState.bodyEl = body;
         return card;
     }
@@ -6143,6 +6245,55 @@ window.configureQueryEditor = function(editorId) {
         btn.style.display = (isViewingDefinition && hasDefinition) ? 'inline-flex' : 'none';
     }
 
+    function renderHoverColumnsTable(skipReposition) {
+        var data = hoverState.currentData;
+        var body = hoverState.bodyEl;
+        if (!data || !body) return;
+
+        var cols = data.columns || [];
+        var rawFilter = (hoverState.columnFilter || '').trim();
+        var lowerFilter = rawFilter.toLowerCase();
+
+        var filtered = [];
+        for (var i = 0; i < cols.length; i++) {
+            var c = cols[i];
+            var cName = c.name !== undefined ? c.name : c.Name;
+            if (!lowerFilter || String(cName || '').toLowerCase().indexOf(lowerFilter) !== -1) {
+                filtered.push(c);
+            }
+        }
+
+        if (hoverState.colTabBtnEl) {
+            hoverState.colTabBtnEl.textContent = lowerFilter
+                ? ('Columns (' + filtered.length + '/' + cols.length + ')')
+                : ('Columns (' + cols.length + ')');
+        }
+
+        if (hoverState.colSearchWrapEl) {
+            hoverState.colSearchWrapEl.style.display = cols.length > 0 ? 'flex' : 'none';
+        }
+
+        if (cols.length === 0) {
+            body.innerHTML = '<div class="schema-hover-status"><span>No column metadata loaded.</span></div>';
+        } else if (filtered.length === 0) {
+            body.innerHTML = '<div class="schema-hover-status"><span>No columns matching "' + escapeHoverHtml(rawFilter) + '".</span></div>';
+        } else {
+            var rowsHtml = '';
+            for (var j = 0; j < filtered.length; j++) {
+                var fc = filtered[j];
+                var fcName = fc.name !== undefined ? fc.name : fc.Name;
+                var fcType = fc.dataType !== undefined ? fc.dataType : fc.DataType;
+                rowsHtml += '<tr><td>' + escapeHoverHtml(fcName) + '</td><td>' + escapeHoverHtml(fcType) + '</td></tr>';
+            }
+            body.innerHTML = '<table class="schema-hover-table"><thead><tr><th>Column</th><th>Data Type</th></tr></thead><tbody>' + rowsHtml + '</tbody></table>';
+        }
+        body.scrollTop = 0;
+
+        if (!skipReposition) {
+            repositionHoverCard();
+        }
+    }
+
     function renderHoverCardContent() {
         var data = hoverState.currentData;
         var body = hoverState.bodyEl;
@@ -6163,21 +6314,12 @@ window.configureQueryEditor = function(editorId) {
         updateCopyButtonVisibility();
 
         if (isTableOrView && hoverState.activeTab === 'columns') {
-            var cols = data.columns || [];
-            if (cols.length === 0) {
-                body.innerHTML = '<div class="schema-hover-status"><span>No column metadata loaded.</span></div>';
-            } else {
-                var rowsHtml = '';
-                for (var i = 0; i < cols.length; i++) {
-                    var c = cols[i];
-                    var cName = c.name !== undefined ? c.name : c.Name;
-                    var cType = c.dataType !== undefined ? c.dataType : c.DataType;
-                    rowsHtml += '<tr><td>' + escapeHoverHtml(cName) + '</td><td>' + escapeHoverHtml(cType) + '</td></tr>';
-                }
-                body.innerHTML = '<table class="schema-hover-table"><thead><tr><th>Column</th><th>Data Type</th></tr></thead><tbody>' + rowsHtml + '</tbody></table>';
-            }
-            repositionHoverCard();
+            renderHoverColumnsTable(false);
             return;
+        }
+
+        if (hoverState.colSearchWrapEl) {
+            hoverState.colSearchWrapEl.style.display = 'none';
         }
 
         loadDefinitionForActiveCard();
@@ -6249,6 +6391,12 @@ window.configureQueryEditor = function(editorId) {
         hoverState.currentAnchor = anchor;
         hoverState.currentData = data;
         hoverState.activeTab = (data.kind === 'Table' || data.kind === 'View') ? 'columns' : 'script';
+        hoverState.columnFilter = '';
+        if (hoverState.colSearchInputEl) {
+            hoverState.colSearchInputEl.value = '';
+        }
+        updateColumnSearchClearVisibility();
+        card.setAttribute('data-visible', 'true');
 
         var badgeText = data.kind === 'Procedure' ? 'SP' : (data.kind === 'Function' ? 'FUNC' : data.kind.toUpperCase());
         hoverState.headerBadgeEl.textContent = badgeText;
@@ -6323,6 +6471,11 @@ window.configureQueryEditor = function(editorId) {
 
         editor.onMouseMove(function (e) {
             try {
+                if (isHoverCardInputFocused()) {
+                    cancelDwellTimer();
+                    cancelHideTimer();
+                    return;
+                }
                 if (!e || !e.target || e.target.type !== 6 || !e.target.position) {
                     cancelDwellTimer();
                     if (hoverState.isVisible && hoverState.currentEditor === editor) {
@@ -6389,7 +6542,7 @@ window.configureQueryEditor = function(editorId) {
 
         editor.onMouseLeave(function () {
             cancelDwellTimer();
-            if (hoverState.isVisible && hoverState.currentEditor === editor) {
+            if (hoverState.isVisible && hoverState.currentEditor === editor && !isHoverCardInputFocused()) {
                 scheduleHideHoverCard(220);
             }
         });

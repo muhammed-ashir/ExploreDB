@@ -2082,6 +2082,74 @@ a.card.glow-highlight:hover,
     border-bottom-color: var(--primary-color);
 }
 
+.schema-hover-col-search {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    height: 22px;
+    padding: 0 7px;
+    border-radius: 5px;
+    border: 1px solid var(--app-border);
+    background-color: var(--app-surface);
+    width: 175px;
+    max-width: 48%;
+    flex-shrink: 0;
+    transition: border-color 0.15s ease;
+}
+
+.schema-hover-col-search:focus-within {
+    border-color: var(--primary-color);
+}
+
+.schema-hover-col-search > .bi-search {
+    font-size: 0.7rem;
+    color: var(--app-text-muted);
+    flex-shrink: 0;
+}
+
+.schema-hover-col-search-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    border: none;
+    outline: none;
+    background: transparent;
+    color: var(--app-text);
+    font-size: 0.74rem;
+    line-height: 1.2;
+    padding: 0;
+}
+
+.schema-hover-col-search-input::placeholder {
+    color: var(--app-text-muted);
+    opacity: 0.8;
+}
+
+.schema-hover-col-search-clear {
+    border: none;
+    background: transparent;
+    color: var(--app-text-muted);
+    padding: 0;
+    width: 14px;
+    height: 14px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    font-size: 0.85rem;
+    line-height: 1;
+    flex-shrink: 0;
+}
+
+.schema-hover-col-search-clear:hover {
+    color: var(--app-text);
+}
+
+.schema-hover-expanded-modal .schema-hover-col-search {
+    width: 240px;
+    max-width: 50%;
+}
+
 .schema-hover-body {
     flex: 1 1 auto;
     overflow: auto;

@@ -74,17 +74,41 @@
                 <!-- Tabs (Tables & Views only) -->
                 @if (IsTableOrView)
                 {
+                    var filteredCols = FilteredColumns;
+                    var hasColFilter = !string.IsNullOrWhiteSpace(_columnFilter);
                     <div class="schema-hover-tabs flex-shrink-0">
                         <button type="button"
                                 class="schema-hover-tab-btn @(_currentTab == "columns" ? "active" : "")"
                                 @onclick="SelectColumnsTab">
-                            Columns (@HoverInfo.Columns.Count)
+                            Columns (@(hasColFilter ? $"{filteredCols.Count}/{HoverInfo.Columns.Count}" : HoverInfo.Columns.Count.ToString()))
                         </button>
                         <button type="button"
                                 class="schema-hover-tab-btn @(_currentTab == "script" ? "active" : "")"
                                 @onclick="SelectScriptTabAsync">
                             Definition
                         </button>
+                        @if (_currentTab == "columns" && HoverInfo.Columns.Count > 0)
+                        {
+                            <div class="schema-hover-col-search">
+                                <i class="bi bi-search"></i>
+                                <input type="text"
+                                       class="schema-hover-col-search-input"
+                                       placeholder="Search column..."
+                                       aria-label="Search columns"
+                                       @bind="_columnFilter"
+                                       @bind:event="oninput"
+                                       @onkeydown="HandleColumnSearchKeyDown" />
+                                @if (!string.IsNullOrEmpty(_columnFilter))
+                                {
+                                    <button type="button"
+                                            class="schema-hover-col-search-clear"
+                                            title="Clear (Esc)"
+                                            @onclick="ClearColumnFilter">
+                                        ×
+                                    </button>
+                                }
+                            </div>
+                        }
                     </div>
                 }
 
@@ -92,10 +116,17 @@
                 <div class="flex-grow-1 position-relative overflow-auto custom-scrollbar-light" style="min-height: 0;">
                     @if (IsTableOrView && _currentTab == "columns")
                     {
+                        var filteredCols = FilteredColumns;
                         @if (HoverInfo.Columns.Count == 0)
                         {
                             <div class="d-flex justify-content-center align-items-center h-100 text-muted p-4">
                                 No column metadata loaded.
+                            </div>
+                        }
+                        else if (filteredCols.Count == 0)
+                        {
+                            <div class="d-flex justify-content-center align-items-center h-100 text-muted p-4">
+                                No columns matching "@_columnFilter.Trim()".
                             </div>
                         }
                         else
@@ -108,7 +139,7 @@
                                     </tr>
                                 </thead>
                                 <tbody>
-                                    @foreach (var col in HoverInfo.Columns)
+                                    @foreach (var col in filteredCols)
                                     {
                                         <tr>
                                             <td>@col.Name</td>
@@ -165,11 +196,25 @@
     private bool _isLoadingDefinition = false;
     private bool _isDefinitionLoaded = false;
     private string? _definitionText = null;
+    private string _columnFilter = "";
     private bool _isCopyBusy = false;
     private bool _isCopied = false;
     private bool _copyFailed = false;
 
     private bool IsTableOrView => HoverInfo?.Kind is "Table" or "View";
+
+    private IReadOnlyList<SchemaHoverColumn> FilteredColumns
+    {
+        get
+        {
+            if (HoverInfo == null) return Array.Empty<SchemaHoverColumn>();
+            if (string.IsNullOrWhiteSpace(_columnFilter)) return HoverInfo.Columns;
+            var term = _columnFilter.Trim();
+            return HoverInfo.Columns
+                .Where(c => !string.IsNullOrEmpty(c.Name) && c.Name.Contains(term, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+        }
+    }
 
     private string BadgeText => HoverInfo?.Kind switch
     {
@@ -186,6 +231,7 @@
             {
                 _wasOpen = false;
                 _sessionSeq++;
+                _columnFilter = "";
                 _isLoadingDefinition = false;
                 _isCopied = false;
                 _copyFailed = false;
@@ -202,6 +248,7 @@
             _sessionSeq++;
             _editorMountCounter++;
             _editorId = $"schema-hover-modal-editor-{_editorMountCounter}";
+            _columnFilter = "";
             _isCopied = false;
             _copyFailed = false;
             _isCopyBusy = false;
@@ -241,6 +288,19 @@
     private void SelectColumnsTab()
     {
         _currentTab = "columns";
+    }
+
+    private void ClearColumnFilter()
+    {
+        _columnFilter = "";
+    }
+
+    private void HandleColumnSearchKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape" && !string.IsNullOrEmpty(_columnFilter))
+        {
+            _columnFilter = "";
+        }
     }
 
     private async Task SelectScriptTabAsync()
