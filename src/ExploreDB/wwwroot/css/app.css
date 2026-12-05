@@ -1778,24 +1778,37 @@ a.card.glow-highlight:hover,
     cursor: pointer;
 }
 
-.tab-context-menu .dropdown-item:hover {
+.tab-context-menu .dropdown-item:not(.disabled):hover {
     background-color: var(--primary-color);
     color: #ffffff !important;
 }
 
-.tab-context-menu .dropdown-item:hover i,
-.tab-context-menu .dropdown-item:hover span {
+.tab-context-menu .dropdown-item:not(.disabled):hover i,
+.tab-context-menu .dropdown-item:not(.disabled):hover span {
     color: #ffffff !important;
 }
 
-.tab-context-menu .dropdown-item.text-danger:hover {
+.tab-context-menu .dropdown-item.text-danger:not(.disabled):hover {
     background-color: #dc3545 !important;
     color: #ffffff !important;
 }
 
-.tab-context-menu .dropdown-item.text-danger:hover i,
-.tab-context-menu .dropdown-item.text-danger:hover span {
+.tab-context-menu .dropdown-item.text-danger:not(.disabled):hover i,
+.tab-context-menu .dropdown-item.text-danger:not(.disabled):hover span {
     color: #ffffff !important;
+}
+
+.tab-context-menu .dropdown-item.disabled {
+    opacity: 0.45;
+    pointer-events: auto;
+    cursor: not-allowed;
+    color: var(--app-text-muted) !important;
+    background-color: transparent !important;
+}
+
+.tab-context-menu .dropdown-item.disabled i,
+.tab-context-menu .dropdown-item.disabled span {
+    color: var(--app-text-muted) !important;
 }
 
 .tab-context-menu .dropdown-divider {

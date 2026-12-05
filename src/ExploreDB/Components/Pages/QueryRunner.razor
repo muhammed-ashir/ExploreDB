@@ -228,7 +228,7 @@
                                                         <button type="button" class="btn btn-sm p-0 rounded me-1 d-flex align-items-center justify-content-center tab-dropdown-pin-btn @(tab.IsPinned ? "is-pinned" : "")" @onclick="async () => { await TogglePinTabAsync(tab.Id); }" @onclick:stopPropagation title="@(tab.IsPinned ? "Unpin Tab" : "Pin Tab")">
                                                             <i class="bi @(tab.IsPinned ? "bi-pin-angle-fill" : "bi-pin-angle")" style="font-size: 0.85rem;"></i>
                                                         </button>
-                                                        <button class="btn btn-sm btn-outline-info border-0 p-0 rounded me-1 d-flex align-items-center justify-content-center" style="width: 26px; height: 26px;" @onclick="async () => { await PopoutTabAsync(tab.Id); IsTabDropdownOpen = false; }" @onclick:stopPropagation title="Pop Out">
+                                                        <button class="btn btn-sm btn-outline-info border-0 p-0 rounded me-1 d-flex align-items-center justify-content-center" style="width: 26px; height: 26px;" disabled="@(!CanPopOutTab)" @onclick="async () => { await PopoutTabAsync(tab.Id); IsTabDropdownOpen = false; }" @onclick:stopPropagation title="@(!CanPopOutTab ? "At least 2 open tabs are required to pop out" : "Pop Out")">
                                                             <i class="bi bi-box-arrow-up-right" style="font-size: 0.9rem;"></i>
                                                         </button>
                                                         <button class="btn btn-sm btn-outline-danger border-0 p-0 rounded @(tab.IsPinned ? "d-none" : "d-flex") align-items-center justify-content-center" style="width: 26px; height: 26px;" @onclick="async () => { if (!tab.IsPinned) { await CloseTabAsync(tab.Id); IsTabDropdownOpen = false; } }" @onclick:stopPropagation title="Close">
@@ -247,7 +247,7 @@
                             }
                         </div>
 
-                        @if (QueryStateService.Tabs.Count(t => !t.IsPoppedOut) > 1 && !IsEditorFullScreen)
+                        @if (CanPopOutTab && !IsEditorFullScreen)
                         {
                             <button type="button" 
                                     class="btn btn-sm toolbar-icon-btn border-0 shadow-none" 
@@ -756,7 +756,10 @@
                 <span>Close Tabs to the Right</span>
             </div>
             <div class="dropdown-divider"></div>
-            <div class="dropdown-item" @onclick="async () => { await PopoutTabAsync(ctxTab.Id); CloseTabContextMenu(); }">
+            <div class="dropdown-item @(!CanPopOutTab ? "disabled" : "")"
+                 aria-disabled="@(!CanPopOutTab)"
+                 title="@(!CanPopOutTab ? "At least 2 open tabs are required to pop out" : null)"
+                 @onclick="async () => { if (!CanPopOutTab) return; await PopoutTabAsync(ctxTab.Id); CloseTabContextMenu(); }">
                 <i class="bi bi-box-arrow-up-right text-info"></i>
                 <span>Pop Out Tab</span>
             </div>
@@ -1251,6 +1254,7 @@
     private double _tabContextMenuX = 0;
     private double _tabContextMenuY = 0;
     private Guid _contextMenuTabId = Guid.Empty;
+    private bool CanPopOutTab => QueryStateService.Tabs.Count(t => !t.IsPoppedOut) > 1;
     private System.Timers.Timer? _saveDebounceTimer;
     private bool _isEditorReady = false;
     private bool _isMonacoLoaded = false;
@@ -1833,6 +1837,7 @@
 
     private async Task PopoutTabAsync(Guid tabId)
     {
+        if (!CanPopOutTab) return;
         var tabToPop = QueryStateService.Tabs.FirstOrDefault(t => t.Id == tabId);
         if (tabToPop == null) return;
 
