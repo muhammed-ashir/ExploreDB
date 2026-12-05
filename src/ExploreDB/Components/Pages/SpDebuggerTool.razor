@@ -1050,8 +1050,10 @@
                                         {
                                             var msg = CurrentSnapshotMessages[mIdx];
                                             var isErr = msg.StartsWith("Error:", StringComparison.OrdinalIgnoreCase) || msg.StartsWith("Msg ", StringComparison.OrdinalIgnoreCase);
+                                            var isRowCount = !isErr && IsRowCountMessage(msg);
+                                            var borderColor = isErr ? "#ef4444" : (isRowCount ? "#10b981" : "#3b82f6");
                                             <div class="p-2 rounded border shadow-sm d-flex align-items-start gap-2"
-                                                 style="background-color: var(--app-surface-secondary); border-color: @(isErr ? "rgba(239, 68, 68, 0.4)" : "var(--app-border)") !important; border-left: 3px solid @(isErr ? "#ef4444" : "#3b82f6") !important;">
+                                                 style="background-color: var(--app-surface-secondary); border-color: @(isErr ? "rgba(239, 68, 68, 0.4)" : "var(--app-border)") !important; border-left: 3px solid @borderColor !important;">
                                                 <span class="text-muted small user-select-none mt-0.5 font-monospace fw-semibold" style="font-size: 0.72rem; min-width: 22px;">#@(mIdx + 1)</span>
                                                 <span class="@(isErr ? "text-danger fw-semibold" : "") flex-grow-1" style="white-space: pre-wrap; word-break: break-word; line-height: 1.5; color: @(isErr ? "" : "var(--app-text)");">@msg</span>
                                             </div>
@@ -1337,6 +1339,15 @@
     {
         _collapsedTempTables.Clear();
     }
+
+    private static bool IsRowCountMessage(string msg) =>
+        msg.StartsWith("Line ", StringComparison.Ordinal) &&
+        (msg.EndsWith(" affected", StringComparison.Ordinal) || msg.EndsWith(" selected", StringComparison.Ordinal)) &&
+        (msg.Contains(" (SELECT): ", StringComparison.Ordinal) ||
+         msg.Contains(" (INSERT): ", StringComparison.Ordinal) ||
+         msg.Contains(" (UPDATE): ", StringComparison.Ordinal) ||
+         msg.Contains(" (DELETE): ", StringComparison.Ordinal) ||
+         msg.Contains(" (MERGE): ", StringComparison.Ordinal));
 
     private async Task CopyMessagesToClipboard()
     {

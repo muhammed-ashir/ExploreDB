@@ -319,11 +319,17 @@ public class SpDebuggerService : IDisposable
                     if (firstCol.Equals("__EXPLOREDB_VAR_NAME__", StringComparison.OrdinalIgnoreCase))
                     {
                         var targetSnap = currentSnapshot ?? (session.RecordedSteps.Count > 0 ? session.RecordedSteps[^1] : snap0);
+                        string? stepRowCountStr = null;
                         while (await reader.ReadAsync(ct))
                         {
                             var vName = reader.GetString(0);
                             var vType = reader.FieldCount > 1 && !reader.IsDBNull(1) ? reader.GetString(1) : "VARCHAR(50)";
                             var vVal = reader.FieldCount > 2 && !reader.IsDBNull(2) ? reader.GetString(2) : "NULL";
+
+                            if (string.Equals(vName, "@@ROWCOUNT", StringComparison.OrdinalIgnoreCase))
+                            {
+                                stepRowCountStr = vVal;
+                            }
 
                             var prevVal = currentVars.TryGetValue(vName, out var existingVar) ? existingVar.Value : null;
                             var matchingParam = session.Parameters.FirstOrDefault(p => p.Name.Equals(vName, StringComparison.OrdinalIgnoreCase));
@@ -339,6 +345,21 @@ public class SpDebuggerService : IDisposable
                             };
                             currentVars[vName] = updatedVar;
                             targetSnap.Variables[vName] = updatedVar;
+                        }
+
+                        if (currentSnapshot != null &&
+                            stepRowCountStr != null &&
+                            long.TryParse(stepRowCountStr, out long rowCountVal))
+                        {
+                            var rowCountMsg = FormatRowCountMessage(currentSnapshot.LineNumber, currentSnapshot.StatementType, rowCountVal);
+                            if (rowCountMsg != null)
+                            {
+                                session.ExecutionMessages.Add(rowCountMsg);
+                                if (!currentSnapshot.Messages.Contains(rowCountMsg))
+                                {
+                                    currentSnapshot.Messages.Add(rowCountMsg);
+                                }
+                            }
                         }
 
                         continue;
@@ -829,12 +850,27 @@ public class SpDebuggerService : IDisposable
         return sb.ToString().Trim();
     }
 
+    private static string? FormatRowCountMessage(int lineNumber, string statementType, long rowCount)
+    {
+        if (string.IsNullOrEmpty(statementType)) return null;
+
+        string upperType = statementType.ToUpperInvariant();
+        string noun = rowCount == 1 ? "row" : "rows";
+        return upperType switch
+        {
+            "SELECT" => $"Line {lineNumber} (SELECT): {rowCount:N0} {noun} selected",
+            "INSERT" or "UPDATE" or "DELETE" or "MERGE" => $"Line {lineNumber} ({upperType}): {rowCount:N0} {noun} affected",
+            _ => null
+        };
+    }
+
     internal static string GetStatementTypeName(TSqlStatement stmt) => stmt switch
     {
         SelectStatement => "SELECT",
         UpdateStatement => "UPDATE",
         InsertStatement => "INSERT",
         DeleteStatement => "DELETE",
+        MergeStatement => "MERGE",
         SetVariableStatement => "SET",
         ExecuteStatement => "EXECUTE",
         DeclareVariableStatement => "DECLARE",
