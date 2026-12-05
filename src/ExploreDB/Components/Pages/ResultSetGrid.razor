@@ -563,12 +563,20 @@ else
                         {
                             <i class="bi bi-file-earmark-pdf text-danger fs-5"></i>
                         }
+                        else if (_activeBinaryTextPreview != null)
+                        {
+                            <i class="bi bi-file-earmark-code text-info fs-5"></i>
+                        }
                         else
                         {
                             <i class="bi bi-file-earmark-binary text-warning fs-5"></i>
                         }
                         <h5 class="modal-title mb-0 d-flex align-items-center gap-2" style="color: var(--app-table-header-text); font-size: 1.05rem;">
-                            <span>@(_activeBinaryIsImage ? "Image Viewer" : (_activeBinaryIsPdf ? "PDF Viewer" : "Binary Viewer"))</span>
+                            <span>@(_activeBinaryIsImage ? "Image Viewer" : (_activeBinaryIsPdf ? "PDF Viewer" : (_activeBinaryTextPreview != null ? $"{_activeBinaryTextPreview.Format} Viewer" : "Binary Viewer")))</span>
+                            @if (_activeBinaryTextPreview?.WasCompressed == true)
+                            {
+                                <span class="badge rounded-pill text-info border border-info bg-dark-subtle" style="font-size: 0.7rem;">GZip</span>
+                            }
                             <span class="text-muted fw-normal">&mdash;</span>
                             <span class="fw-bold font-monospace" style="color: var(--app-text);">@_activeBinaryColumnName</span>
                         </h5>
@@ -580,10 +588,17 @@ else
                 <!-- Action Toolbar (Replaces tabs) -->
                 <div class="px-3 py-2 flex-shrink-0 d-flex align-items-center justify-content-between gap-2" style="border-bottom: 1px solid var(--app-border); background-color: var(--app-surface-secondary);">
                     <div class="d-flex align-items-center gap-2">
-                        <button class="btn btn-sm btn-outline-primary d-inline-flex align-items-center gap-1 shadow-sm" @onclick="() => DownloadBinaryBytesAsync(_activeBinaryBytes, _activeBinaryColumnName)" title="Save to disk">
+                        <button class="btn btn-sm btn-outline-primary d-inline-flex align-items-center gap-1 shadow-sm" @onclick="() => DownloadBinaryBytesAsync(_activeBinaryBytes, _activeBinaryColumnName, _activeBinaryTextPreview)" title="Save to disk">
                             <i class="bi bi-download"></i>
                             <span>Save File</span>
                         </button>
+                        @if (_activeBinaryTextPreview != null)
+                        {
+                            <button class="btn btn-sm btn-outline-info d-inline-flex align-items-center gap-1 shadow-sm" @onclick="CopyBinaryTextAsync" title="Copy formatted @(_activeBinaryTextPreview.Format)">
+                                <i class="bi @(_isBinaryTextCopied ? "bi-check-lg text-success" : "bi-clipboard-data")"></i>
+                                <span>@(_isBinaryTextCopied ? $"{_activeBinaryTextPreview.Format} Copied!" : $"Copy {_activeBinaryTextPreview.Format}")</span>
+                            </button>
+                        }
                         <button class="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1 shadow-sm" @onclick="() => CopyBinaryHexAsync(_activeBinaryBytes)" title="Copy full 0x hex string">
                             <i class="bi @(_isBinaryHexCopied ? "bi-check-lg text-success" : "bi-clipboard")"></i>
                             <span>@(_isBinaryHexCopied ? "Hex Copied!" : "Copy Hex")</span>
@@ -597,13 +612,13 @@ else
                         }
                     </div>
 
-                    @if (_activeBinaryIsImage || _activeBinaryIsPdf)
+                    @if (_activeBinaryIsImage || _activeBinaryIsPdf || _activeBinaryTextPreview != null)
                     {
                         <div>
                             @if (_activeBinaryTab == "preview")
                             {
                                 <button class="btn btn-sm btn-outline-secondary d-inline-flex align-items-center gap-1 shadow-sm" 
-                                        @onclick='() => _activeBinaryTab = "hex"' 
+                                        @onclick='() => SwitchBinaryViewerTabAsync("hex")' 
                                         title="Inspect underlying byte structure and headers">
                                     <i class="bi bi-file-earmark-code"></i>
                                     <span>View Raw Hex</span>
@@ -612,10 +627,10 @@ else
                             else
                             {
                                 <button class="btn btn-sm btn-outline-info d-inline-flex align-items-center gap-1 shadow-sm" 
-                                        @onclick='() => _activeBinaryTab = "preview"' 
-                                        title="@(_activeBinaryIsPdf ? "Return to document preview" : "Return to image preview")">
-                                    <i class="bi @(_activeBinaryIsPdf ? "bi-file-earmark-pdf" : "bi-image")"></i>
-                                    <span>@(_activeBinaryIsPdf ? "View Document" : "View Image")</span>
+                                        @onclick='() => SwitchBinaryViewerTabAsync("preview")' 
+                                        title="@(_activeBinaryIsPdf ? "Return to document preview" : (_activeBinaryTextPreview != null ? $"Return to {_activeBinaryTextPreview.Format} preview" : "Return to image preview"))">
+                                    <i class="bi @(_activeBinaryIsPdf ? "bi-file-earmark-pdf" : (_activeBinaryTextPreview != null ? "bi-file-earmark-code" : "bi-image"))"></i>
+                                    <span>@(_activeBinaryIsPdf ? "View Document" : (_activeBinaryTextPreview != null ? $"View {_activeBinaryTextPreview.Format}" : "View Image"))</span>
                                 </button>
                             }
                         </div>
@@ -653,7 +668,17 @@ else
                     }
                     else
                     {
-                        <div class="w-100 h-100 position-relative">
+                        @if (_activeBinaryTextPreview != null)
+                        {
+                            <div class="w-100 h-100 flex-grow-1 position-relative border rounded overflow-hidden @(_activeBinaryTab == "preview" ? "" : "d-none")" style="min-height: 300px;">
+                                <StandaloneCodeEditor @key="_binaryViewerKey"
+                                                      @ref="_binaryTextEditor"
+                                                      Id="binaryCellPreviewEditor"
+                                                      ConstructionOptions="BinaryTextEditorConstructionOptions"
+                                                      CssClass="w-100 h-100" />
+                            </div>
+                        }
+                        <div class="w-100 h-100 position-relative @(_activeBinaryTextPreview != null && _activeBinaryTab == "preview" ? "d-none" : "")">
                             <div class="m-0 p-3 h-100 w-100 rounded overflow-auto" 
                                  style="font-family: 'Cascadia Code', 'Consolas', 'Courier New', monospace; font-size: 0.85rem; line-height: 1.6; background-color: var(--app-surface-secondary); color: var(--app-text); border: 1px solid var(--app-border); word-break: break-all; white-space: pre-wrap; max-height: calc(90vh - 150px); user-select: text;">@_activeBinaryRawHex</div>
                         </div>
@@ -3756,6 +3781,9 @@ else
     private string _activeBinaryColumnName = "";
     private bool _activeBinaryIsImage = false;
     private bool _activeBinaryIsPdf = false;
+    private BinaryStructuredTextPreview? _activeBinaryTextPreview;
+    private StandaloneCodeEditor? _binaryTextEditor;
+    private int _binaryViewerKey = 0;
     private string _activePdfBlobUrl = "";
     private string _activeBinaryFormat = "";
     private string _activeBinaryMimeType = "";
@@ -3764,20 +3792,59 @@ else
     private string _activeBinaryTab = "preview";
     private bool _isBinaryHexCopied = false;
     private bool _isBinaryBase64Copied = false;
+    private bool _isBinaryTextCopied = false;
+
+    private StandaloneEditorConstructionOptions BinaryTextEditorConstructionOptions(StandaloneCodeEditor editor)
+    {
+        return new StandaloneEditorConstructionOptions
+        {
+            AutomaticLayout = true,
+            Language = _activeBinaryTextPreview?.Language ?? "json",
+            Value = _activeBinaryTextPreview?.Content ?? string.Empty,
+            Theme = ThemeService.IsDark ? "vs-dark" : "vs",
+            ReadOnly = true,
+            Minimap = new EditorMinimapOptions { Enabled = false },
+            Folding = true,
+            WordWrap = "on",
+            ScrollBeyondLastLine = false
+        };
+    }
+
+    private async Task SwitchBinaryViewerTabAsync(string tab)
+    {
+        _activeBinaryTab = tab;
+        if (tab == "preview" && _activeBinaryTextPreview != null)
+        {
+            await Task.Yield();
+            try
+            {
+                await JS.InvokeVoidAsync("triggerWindowResize");
+            }
+            catch { }
+        }
+    }
 
     private async Task OpenBinaryViewer(byte[] bytes, string columnName)
     {
         _activeBinaryBytes = bytes;
         _activeBinaryColumnName = columnName;
         _activeBinaryIsImage = BinaryDataHelper.IsImage(bytes, out var fmt, out var mime);
-        _activeBinaryIsPdf = BinaryDataHelper.IsPdf(bytes);
+        _activeBinaryIsPdf = !_activeBinaryIsImage && BinaryDataHelper.IsPdf(bytes);
+        _activeBinaryTextPreview = (!_activeBinaryIsImage && !_activeBinaryIsPdf &&
+            BinaryDataHelper.TryExtractStructuredText(bytes, out var textPreview))
+            ? textPreview
+            : null;
+        _binaryViewerKey++;
         _activeBinaryFormat = fmt;
         _activeBinaryMimeType = mime;
-        _activeBinaryBase64 = _activeBinaryIsImage ? Convert.ToBase64String(bytes) : "";
+        _activeBinaryBase64 = _activeBinaryIsImage
+            ? Convert.ToBase64String(BinaryDataHelper.GetImagePreviewBytes(bytes, fmt))
+            : "";
         _activeBinaryRawHex = BinaryDataHelper.GetRawHexForDisplay(bytes);
-        _activeBinaryTab = (_activeBinaryIsImage || _activeBinaryIsPdf) ? "preview" : "hex";
+        _activeBinaryTab = (_activeBinaryIsImage || _activeBinaryIsPdf || _activeBinaryTextPreview != null) ? "preview" : "hex";
         _isBinaryHexCopied = false;
         _isBinaryBase64Copied = false;
+        _isBinaryTextCopied = false;
         _activePdfBlobUrl = "";
         IsBinaryViewerOpen = true;
         StateHasChanged();
@@ -3811,10 +3878,30 @@ else
         }
         IsBinaryViewerOpen = false;
         _activeBinaryBytes = null;
+        _activeBinaryTextPreview = null;
         _activeBinaryBase64 = "";
         _activeBinaryRawHex = "";
         _activeBinaryIsPdf = false;
+        _isBinaryTextCopied = false;
         StateHasChanged();
+    }
+
+    private async Task CopyBinaryTextAsync()
+    {
+        if (_activeBinaryTextPreview == null || string.IsNullOrEmpty(_activeBinaryTextPreview.Content)) return;
+        try
+        {
+            await JS.InvokeVoidAsync("navigator.clipboard.writeText", _activeBinaryTextPreview.Content);
+            _isBinaryTextCopied = true;
+            ShowCopyFeedback($"Copied {_activeBinaryTextPreview.Format}");
+            StateHasChanged();
+            _ = Task.Delay(2000).ContinueWith(_ =>
+            {
+                _isBinaryTextCopied = false;
+                InvokeAsync(StateHasChanged);
+            });
+        }
+        catch { }
     }
 
     private async Task CopyBinaryHexAsync(byte[] bytes)
@@ -3855,7 +3942,7 @@ else
         catch { }
     }
 
-    private async Task DownloadBinaryBytesAsync(byte[] bytes, string colName)
+    private async Task DownloadBinaryBytesAsync(byte[] bytes, string colName, BinaryStructuredTextPreview? textPreview = null)
     {
         if (bytes == null || bytes.Length == 0) return;
         try
@@ -3872,7 +3959,20 @@ else
             }
             else
             {
-                ext = "bin";
+                var detectedText = textPreview;
+                if (detectedText == null)
+                {
+                    BinaryDataHelper.TryExtractStructuredText(bytes, out detectedText);
+                }
+
+                if (detectedText != null)
+                {
+                    ext = detectedText.WasCompressed ? "gz" : detectedText.FileExtension;
+                }
+                else
+                {
+                    ext = "bin";
+                }
             }
 
             var cleanCol = string.IsNullOrWhiteSpace(colName) ? "data" : colName.Replace(" ", "_");
