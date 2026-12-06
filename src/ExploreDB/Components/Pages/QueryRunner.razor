@@ -1273,6 +1273,7 @@
         SchemaService.OnViewsLoaded -= OnSchemaLoadedHandler;
         SchemaService.OnStoredProceduresLoaded -= OnSchemaLoadedHandler;
         SchemaService.OnFunctionsLoaded -= OnSchemaLoadedHandler;
+        SchemaService.OnSynonymsLoaded -= OnSchemaLoadedHandler;
         SchemaService.OnRelationshipsUpdated -= OnSchemaLoadedHandler;
         QueryStateService.OnTabUpdated -= HandleTabUpdated;
         ThemeService.OnThemeChanged -= HandleThemeChanged;
@@ -1408,6 +1409,7 @@
     {
         if (!_isEditorReady) return;
         await JS.InvokeVoidAsync("updateSqlAutocompleteData", new List<object>(), new List<object>(), new List<object>(), new List<object>(), new List<object>());
+        await JS.InvokeVoidAsync("updateSqlSynonyms", new List<object>());
     }
 
     private CancellationTokenSource? _autocompleteDebounceCts;
@@ -1530,6 +1532,7 @@
         SchemaService.OnViewsLoaded += OnSchemaLoadedHandler;
         SchemaService.OnStoredProceduresLoaded += OnSchemaLoadedHandler;
         SchemaService.OnFunctionsLoaded += OnSchemaLoadedHandler;
+        SchemaService.OnSynonymsLoaded += OnSchemaLoadedHandler;
         SchemaService.OnRelationshipsUpdated += OnSchemaLoadedHandler;
         QueryStateService.OnTabUpdated += HandleTabUpdated;
         ThemeService.OnThemeChanged += HandleThemeChanged;
@@ -2238,6 +2241,7 @@
                 {
                     await SchemaService.LoadStoredProceduresAsync();
                     await SchemaService.LoadFunctionsAsync();
+                    await SchemaService.LoadSynonymsAsync();
                     await InvokeAsync(RegisterAutocompleteItemsAsync);
                 }
                 catch { }
@@ -2300,6 +2304,7 @@
             
             if (!_isEditorReady || _objRef == null) return;
             await JS.InvokeVoidAsync("registerSqlAutocomplete", null, null, null, sps, functions, _objRef);
+            await JS.InvokeVoidAsync("updateSqlSynonyms", SchemaService.GetAutocompleteSynonyms());
             await UpdateEditorSnippetsAsync();
         }
         catch (ObjectDisposedException) { }
@@ -2477,6 +2482,59 @@
         }
     }
 
+    private static string FormatColumnsDoc(string header, IReadOnlyList<ColumnInfo> columns)
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine(header);
+        sb.AppendLine("| Column | Data Type |");
+        sb.AppendLine("|---|---|");
+        foreach (var col in columns)
+        {
+            sb.AppendLine($"| {col.Name} | {col.DataType} |");
+        }
+        return sb.ToString();
+    }
+
+    private static string FormatSpDoc(string header, SpInfo sp)
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine(header);
+        if (sp.Parameters.Any())
+        {
+            sb.AppendLine("| Parameter | Type | Mode |");
+            sb.AppendLine("|---|---|---|");
+            foreach (var p in sp.Parameters)
+            {
+                sb.AppendLine($"| {p.Name} | {p.DisplayType} | {(p.IsOutput ? "OUTPUT" : "INPUT")} |");
+            }
+        }
+        else
+        {
+            sb.AppendLine("*No parameters*");
+        }
+        return sb.ToString();
+    }
+
+    private static string FormatFunctionDoc(string header, FunctionInfo fn)
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.AppendLine(header);
+        if (fn.Parameters.Any())
+        {
+            sb.AppendLine("| Parameter | Type |");
+            sb.AppendLine("|---|---|");
+            foreach (var p in fn.Parameters)
+            {
+                sb.AppendLine($"| {p.Name} | {p.DisplayType} |");
+            }
+        }
+        else
+        {
+            sb.AppendLine("*No parameters*");
+        }
+        return sb.ToString();
+    }
+
     [JSInvokable]
     public string? GetSchemaDocumentation(string objectName)
     {
@@ -2485,86 +2543,49 @@
         string? schema = parts.Length > 1 ? parts[0] : null;
         string name = parts.Length > 1 ? parts[1] : parts[0];
 
-        var table = SchemaService.Tables.FirstOrDefault(t => 
+        var table = SchemaService.Tables.FirstOrDefault(t =>
             (schema == null || string.Equals(t.Schema, schema, StringComparison.OrdinalIgnoreCase)) &&
             string.Equals(t.Name, name, StringComparison.OrdinalIgnoreCase));
-            
-        if (table != null)
-        {
-            var sb = new System.Text.StringBuilder();
-            sb.AppendLine($"**Table:** `{table.FullName}`\n");
-            sb.AppendLine("| Column | Data Type |");
-            sb.AppendLine("|---|---|");
-            foreach(var col in table.Columns)
-            {
-                sb.AppendLine($"| {col.Name} | {col.DataType} |");
-            }
-            return sb.ToString();
-        }
 
-        var view = SchemaService.Views.FirstOrDefault(v => 
+        if (table != null)
+            return FormatColumnsDoc($"**Table:** `{table.FullName}`\n", table.Columns);
+
+        var view = SchemaService.Views.FirstOrDefault(v =>
             (schema == null || string.Equals(v.Schema, schema, StringComparison.OrdinalIgnoreCase)) &&
             string.Equals(v.Name, name, StringComparison.OrdinalIgnoreCase));
-            
+
         if (view != null)
-        {
-            var sb = new System.Text.StringBuilder();
-            sb.AppendLine($"**View:** `{view.FullName}`\n");
-            sb.AppendLine("| Column | Data Type |");
-            sb.AppendLine("|---|---|");
-            foreach(var col in view.Columns)
-            {
-                sb.AppendLine($"| {col.Name} | {col.DataType} |");
-            }
-            return sb.ToString();
-        }
+            return FormatColumnsDoc($"**View:** `{view.FullName}`\n", view.Columns);
 
         var sp = SchemaService.StoredProcedures.FirstOrDefault(s =>
             (schema == null || string.Equals(s.Schema, schema, StringComparison.OrdinalIgnoreCase)) &&
             string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase));
 
         if (sp != null)
-        {
-            var sb = new System.Text.StringBuilder();
-            sb.AppendLine($"**Stored Procedure:** `{sp.FullName}`\n");
-            if (sp.Parameters.Any())
-            {
-                sb.AppendLine("| Parameter | Type | Mode |");
-                sb.AppendLine("|---|---|---|");
-                foreach (var p in sp.Parameters)
-                {
-                    sb.AppendLine($"| {p.Name} | {p.DisplayType} | {(p.IsOutput ? "OUTPUT" : "INPUT")} |");
-                }
-            }
-            else
-            {
-                sb.AppendLine("*No parameters*");
-            }
-            return sb.ToString();
-        }
+            return FormatSpDoc($"**Stored Procedure:** `{sp.FullName}`\n", sp);
 
         var fn = SchemaService.Functions.FirstOrDefault(f =>
             (schema == null || string.Equals(f.Schema, schema, StringComparison.OrdinalIgnoreCase)) &&
             string.Equals(f.Name, name, StringComparison.OrdinalIgnoreCase));
 
         if (fn != null)
+            return FormatFunctionDoc($"**Function:** `{fn.FullName}` ({fn.FunctionType})\n", fn);
+
+        var syn = SchemaService.Synonyms.FirstOrDefault(s =>
+            (schema == null || string.Equals(s.Schema, schema, StringComparison.OrdinalIgnoreCase)) &&
+            string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase));
+        var resolved = SchemaService.ResolveLocalSynonymForAutocomplete(syn);
+
+        if (syn != null && resolved != null)
         {
-            var sb = new System.Text.StringBuilder();
-            sb.AppendLine($"**Function:** `{fn.FullName}` ({fn.FunctionType})\n");
-            if (fn.Parameters.Any())
-            {
-                sb.AppendLine("| Parameter | Type |");
-                sb.AppendLine("|---|---|");
-                foreach (var p in fn.Parameters)
-                {
-                    sb.AppendLine($"| {p.Name} | {p.DisplayType} |");
-                }
-            }
-            else
-            {
-                sb.AppendLine("*No parameters*");
-            }
-            return sb.ToString();
+            if (resolved.Table != null)
+                return FormatColumnsDoc($"**Synonym:** `{syn.FullName}`  \n**Target:** `{resolved.Table.FullName}` (Table)\n", resolved.Table.Columns);
+            if (resolved.View != null)
+                return FormatColumnsDoc($"**Synonym:** `{syn.FullName}`  \n**Target:** `{resolved.View.FullName}` (View)\n", resolved.View.Columns);
+            if (resolved.Procedure != null)
+                return FormatSpDoc($"**Synonym:** `{syn.FullName}`  \n**Target:** `{resolved.Procedure.FullName}` (Stored Procedure)\n", resolved.Procedure);
+            if (resolved.Function != null)
+                return FormatFunctionDoc($"**Synonym:** `{syn.FullName}`  \n**Target:** `{resolved.Function.FullName}` ({resolved.Function.FunctionType})\n", resolved.Function);
         }
 
         return null;

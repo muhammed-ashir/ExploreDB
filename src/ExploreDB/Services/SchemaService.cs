@@ -1720,6 +1720,119 @@ public class SchemaService
         }
     }
 
+    public sealed record ResolvedSynonymTarget(
+        string TargetKind,
+        TableInfo? Table = null,
+        ViewInfo? View = null,
+        SpInfo? Procedure = null,
+        FunctionInfo? Function = null);
+
+    /// <summary>
+    /// Resolves a synonym to its underlying object within the currently connected database
+    /// (Tables, Views, Stored Procedures, or Functions) for SQL autocomplete and documentation.
+    /// Cross-database, linked-server, sequence, and unresolved synonyms return null.
+    /// </summary>
+    public ResolvedSynonymTarget? ResolveLocalSynonymForAutocomplete(SynonymInfo? syn)
+    {
+        if (syn == null || string.IsNullOrWhiteSpace(syn.TargetObject)) return null;
+        if (!string.IsNullOrEmpty(syn.TargetServer)) return null;
+        if (!string.IsNullOrEmpty(syn.TargetDatabase) &&
+            !string.Equals(syn.TargetDatabase, ActiveDatabase, StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        var targetSchema = !string.IsNullOrEmpty(syn.TargetSchema) ? syn.TargetSchema : "dbo";
+        var targetFull = $"[{targetSchema}].[{syn.TargetObject}]";
+
+        var table = Tables.FirstOrDefault(t => t.FullName.Equals(targetFull, StringComparison.OrdinalIgnoreCase));
+        if (table != null) return new ResolvedSynonymTarget("Table", Table: table);
+
+        var view = Views.FirstOrDefault(v => v.FullName.Equals(targetFull, StringComparison.OrdinalIgnoreCase));
+        if (view != null) return new ResolvedSynonymTarget("View", View: view);
+
+        var sp = StoredProcedures.FirstOrDefault(s => s.FullName.Equals(targetFull, StringComparison.OrdinalIgnoreCase));
+        if (sp != null) return new ResolvedSynonymTarget("Procedure", Procedure: sp);
+
+        var fn = Functions.FirstOrDefault(f => f.FullName.Equals(targetFull, StringComparison.OrdinalIgnoreCase));
+        if (fn != null) return new ResolvedSynonymTarget("Function", Function: fn);
+
+        return null;
+    }
+
+    /// <summary>
+    /// Builds JavaScript-ready autocomplete descriptors for all locally resolved synonyms
+    /// (Table, View, Stored Procedure, or Function targets).
+    /// </summary>
+    public List<object> GetAutocompleteSynonyms()
+    {
+        var result = new List<object>();
+        foreach (var syn in Synonyms)
+        {
+            var resolved = ResolveLocalSynonymForAutocomplete(syn);
+            if (resolved == null) continue;
+
+            if (resolved.Table != null)
+            {
+                var t = resolved.Table;
+                result.Add(new
+                {
+                    name = syn.Name,
+                    schema = syn.Schema,
+                    fullName = syn.FullName,
+                    targetKind = "Table",
+                    targetFullName = t.FullName,
+                    columns = t.Columns.Select(c => c.Name).ToList(),
+                    primaryKeys = t.Columns.Where(c => c.IsPrimaryKey).Select(c => c.Name).ToList(),
+                    relations = t.OutgoingKeys.Select(k => new { fromCol = k.FromColumn, toTable = k.ToTable.ToLower(), toCol = k.ToColumn })
+                                 .Concat(t.IncomingKeys.Select(k => new { fromCol = k.ToColumn, toTable = k.FromTable.ToLower(), toCol = k.FromColumn }))
+                                 .ToList()
+                });
+            }
+            else if (resolved.View != null)
+            {
+                var v = resolved.View;
+                result.Add(new
+                {
+                    name = syn.Name,
+                    schema = syn.Schema,
+                    fullName = syn.FullName,
+                    targetKind = "View",
+                    targetFullName = v.FullName,
+                    columns = v.Columns.Select(c => c.Name).ToList()
+                });
+            }
+            else if (resolved.Procedure != null)
+            {
+                var s = resolved.Procedure;
+                result.Add(new
+                {
+                    name = syn.Name,
+                    schema = syn.Schema,
+                    fullName = syn.FullName,
+                    targetKind = "Procedure",
+                    targetFullName = s.FullName,
+                    parameters = s.Parameters.Select(p => new { name = p.Name, type = p.DisplayType }).ToList()
+                });
+            }
+            else if (resolved.Function != null)
+            {
+                var f = resolved.Function;
+                result.Add(new
+                {
+                    name = syn.Name,
+                    schema = syn.Schema,
+                    fullName = syn.FullName,
+                    targetKind = "Function",
+                    targetFullName = f.FullName,
+                    functionType = f.FunctionType,
+                    parameters = f.Parameters.Select(p => new { name = p.Name, type = p.DisplayType }).ToList()
+                });
+            }
+        }
+        return result;
+    }
+
     public async Task LoadSequencesAsync()
     {
         if (AreSequencesLoaded || !IsDatabaseConnected) return;

@@ -626,6 +626,8 @@
         SchemaService.OnTablesLoaded += OnSchemaLoadedHandler;
         SchemaService.OnViewsLoaded += OnSchemaLoadedHandler;
         SchemaService.OnStoredProceduresLoaded += OnSchemaLoadedHandler;
+        SchemaService.OnFunctionsLoaded += OnSchemaLoadedHandler;
+        SchemaService.OnSynonymsLoaded += OnSchemaLoadedHandler;
         SchemaService.OnRelationshipsUpdated += OnSchemaLoadedHandler;
         ThemeService.OnThemeChanged += HandleThemeChanged;
         UserSettingsService.OnSettingsChanged += HandleSettingsChanged;
@@ -733,6 +735,8 @@
         SchemaService.OnTablesLoaded -= OnSchemaLoadedHandler;
         SchemaService.OnViewsLoaded -= OnSchemaLoadedHandler;
         SchemaService.OnStoredProceduresLoaded -= OnSchemaLoadedHandler;
+        SchemaService.OnFunctionsLoaded -= OnSchemaLoadedHandler;
+        SchemaService.OnSynonymsLoaded -= OnSchemaLoadedHandler;
         SchemaService.OnRelationshipsUpdated -= OnSchemaLoadedHandler;
         _autocompleteDebounceCts?.Cancel();
         _autocompleteDebounceCts?.Dispose();
@@ -1031,6 +1035,10 @@
             : schema.Functions.Select(f => new { name = f.Split('.').Last().Trim('[', ']'), fullName = f, functionType = "", parameters = new List<object>() }).ToList();
 
         await JS.InvokeVoidAsync("registerSqlAutocomplete", null, null, null, sps, functions, null);
+        bool isActivePopoutConn = string.IsNullOrEmpty(ActiveTab.ConnectionString) ||
+            string.Equals(ActiveTab.ConnectionString, ConnectionService.ConnectionString, StringComparison.OrdinalIgnoreCase);
+        var synonyms = isActivePopoutConn ? SchemaService.GetAutocompleteSynonyms() : new List<object>();
+        await JS.InvokeVoidAsync("updateSqlSynonyms", synonyms);
     }
 
     private async Task HandleOpenCodeInNewTab(string code)

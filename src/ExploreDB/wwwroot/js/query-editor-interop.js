@@ -3831,6 +3831,10 @@ window.updateSqlAutocompleteData = (tables, views, columns, sps, functions) => {
     window.sqlFunctions = functions || window.sqlFunctions;
 };
 
+window.updateSqlSynonyms = (synonyms) => {
+    window.sqlSynonyms = Array.isArray(synonyms) ? synonyms : [];
+};
+
 window.updateSqlSnippets = (snippets) => {
     window.sqlSnippets = snippets || [];
 };
@@ -4536,6 +4540,10 @@ window.registerSqlAutocomplete = (tables, views, columns, sps, functions, dotNet
         return -1;
     }
 
+    function isTableOrViewSynonym(syn) {
+        return !!syn && (syn.targetKind === 'Table' || syn.targetKind === 'View');
+    }
+
     function resolveTableOrView(rawName, cteMap) {
         if (!rawName) return null;
         if (cteMap) {
@@ -4549,6 +4557,12 @@ window.registerSqlAutocomplete = (tables, views, columns, sps, functions, dotNet
         if (window.sqlViews) {
             var vw = window.sqlViews.find(function(v) { return tablesMatch(v.fullName, rawName); });
             if (vw) return vw;
+        }
+        if (window.sqlSynonyms) {
+            var syn = window.sqlSynonyms.find(function(s) {
+                return isTableOrViewSynonym(s) && tablesMatch(s.fullName, rawName);
+            });
+            if (syn) return syn;
         }
         return null;
     }
@@ -4847,7 +4861,7 @@ window.registerSqlAutocomplete = (tables, views, columns, sps, functions, dotNet
             window.sqlTables.forEach(function(other) {
                 if (Array.isArray(other.relations)) {
                     other.relations.forEach(function(r) {
-                        if (r && r.toCol && (tablesMatch(tableObj.fullName, r.toTable) || tablesMatch(tableObj.name, r.toTable))) {
+                        if (r && r.toCol && (tablesMatch(tableObj.fullName, r.toTable) || tablesMatch(tableObj.name, r.toTable) || (tableObj.targetFullName && tablesMatch(tableObj.targetFullName, r.toTable)))) {
                             keySet.add(r.toCol.toLowerCase());
                         }
                     });
@@ -5108,6 +5122,11 @@ window.registerSqlAutocomplete = (tables, views, columns, sps, functions, dotNet
         if (window.sqlSps) {
             matchedSp = window.sqlSps.find(function(sp) {
                 return tablesMatch(sp.fullName, rawProc) || tablesMatch(sp.name, rawProc);
+            });
+        }
+        if (!matchedSp && window.sqlSynonyms) {
+            matchedSp = window.sqlSynonyms.find(function(s) {
+                return s.targetKind === 'Procedure' && (tablesMatch(s.fullName, rawProc) || tablesMatch(s.name, rawProc));
             });
         }
         return {
@@ -5727,6 +5746,45 @@ window.registerSqlAutocomplete = (tables, views, columns, sps, functions, dotNet
                 });
             }
 
+            if (suggestTables && window.sqlSynonyms) {
+                window.sqlSynonyms.forEach(function(s) {
+                    if (isTableOrViewSynonym(s)) {
+                        var insText = s.fullName;
+                        var alias = null;
+                        if (!isInsertContext && autoAlias) {
+                            alias = window.generateTableAlias(s.name || s.fullName, existingAliases);
+                            insText = s.fullName + (useAs ? " AS " : " ") + alias;
+                        }
+                        var synFilterStr = s.name + " [" + s.name + "] " + s.fullName + (s.schema ? (" " + s.schema + "." + s.name) : "") + (autoAlias && alias ? (" " + alias) : "");
+                        var isFkSyn = lastTableKeyword === 'join' && (fkRelatedTables.has(normalizeTableName(s.targetFullName)) || fkRelatedTables.has(normalizeTableName(s.fullName)));
+                        var synSortPrefix = isFkSyn ? '0000_5_' : '0002_';
+                        suggestions.push({
+                            label: s.fullName,
+                            kind: monaco.languages.CompletionItemKind.Reference,
+                            insertText: insText,
+                            filterText: synFilterStr,
+                            sortText: isInsertContext ? ('0002_' + s.name + '_' + s.fullName) : (synSortPrefix + String(s.name.length).padStart(4, '0') + '_' + s.name + '_' + s.fullName),
+                            range: replaceRange,
+                            detail: 'Synonym (' + s.targetKind + ')'
+                        });
+                    } else if (!isInsertContext && s.targetKind === 'Function') {
+                        var sfType = (s.functionType || "").toLowerCase();
+                        if (sfType.indexOf('table') >= 0) {
+                            suggestions.push({
+                                label: s.fullName,
+                                kind: monaco.languages.CompletionItemKind.Reference,
+                                insertText: s.fullName + '($0)',
+                                insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+                                filterText: s.name + " [" + s.name + "] " + s.fullName + (s.schema ? (" " + s.schema + "." + s.name) : ""),
+                                sortText: '0003_' + String(s.name.length).padStart(4, '0') + '_' + s.name,
+                                range: replaceRange,
+                                detail: 'Synonym (' + (s.functionType ? (s.functionType + ' ') : '') + 'Function)'
+                            });
+                        }
+                    }
+                });
+            }
+
             if (suggestTables && !isInsertContext && window.sqlFunctions) {
                 window.sqlFunctions.forEach(function(f) {
                     var fType = (f.functionType || "").toLowerCase();
@@ -5788,6 +5846,11 @@ window.registerSqlAutocomplete = (tables, views, columns, sps, functions, dotNet
                         if (matchedObjs.length === 0) {
                             if (window.sqlTables) window.sqlTables.forEach(collectDotTarget);
                             if (window.sqlViews) window.sqlViews.forEach(collectDotTarget);
+                            if (matchedObjs.length === 0 && window.sqlSynonyms) {
+                                window.sqlSynonyms.forEach(function(s) {
+                                    if (isTableOrViewSynonym(s)) collectDotTarget(s);
+                                });
+                            }
                         }
 
                         var dotColItems = [];
@@ -5894,22 +5957,35 @@ window.registerSqlAutocomplete = (tables, views, columns, sps, functions, dotNet
 
                         var activeColumns = new Set();
                         var hasMatchedTables = false;
+                        var matchedPhysicalKeys = new Set();
 
-                        var checkTableMatch = (t) => {
+                        var checkTableMatch = (t, isPhysical) => {
                             var tLower = t.fullName.toLowerCase();
                             var nameLower = t.name.toLowerCase();
                             var bracketName = "[" + nameLower + "]";
 
                             if (tokenSet.has(tLower) || tokenSet.has(nameLower) || tokenSet.has(bracketName)) {
+                                if (!isPhysical && (matchedPhysicalKeys.has(tLower) || matchedPhysicalKeys.has(nameLower))) {
+                                    return;
+                                }
                                 hasMatchedTables = true;
+                                if (isPhysical) {
+                                    matchedPhysicalKeys.add(tLower);
+                                    matchedPhysicalKeys.add(nameLower);
+                                }
                                 if (t.columns && Array.isArray(t.columns)) {
                                     t.columns.forEach(c => activeColumns.add(c));
                                 }
                             }
                         };
 
-                        if (window.sqlTables) window.sqlTables.forEach(checkTableMatch);
-                        if (window.sqlViews) window.sqlViews.forEach(checkTableMatch);
+                        if (window.sqlTables) window.sqlTables.forEach(t => checkTableMatch(t, true));
+                        if (window.sqlViews) window.sqlViews.forEach(v => checkTableMatch(v, true));
+                        if (window.sqlSynonyms) {
+                            window.sqlSynonyms.forEach(function(s) {
+                                if (isTableOrViewSynonym(s)) checkTableMatch(s, false);
+                            });
+                        }
 
                         var columnsToSuggest = (hasMatchedTables && activeColumns.size > 0)
                             ? Array.from(activeColumns)
@@ -6004,7 +6080,9 @@ window.registerSqlAutocomplete = (tables, views, columns, sps, functions, dotNet
                                     // 1. Direct relations on matchedTable (newly joined table first)
                                     if (matchedTable.relations && Array.isArray(matchedTable.relations)) {
                                         matchedTable.relations.forEach(r => {
-                                            if (tablesMatch(targetEntry.rawTable, r.toTable)) {
+                                            var targetMatches = tablesMatch(targetEntry.rawTable, r.toTable)
+                                                || (targetEntry.targetObj && targetEntry.targetObj.targetFullName && tablesMatch(targetEntry.targetObj.targetFullName, r.toTable));
+                                            if (targetMatches) {
                                                 var cond1 = leftDisplayName + "." + r.fromCol + " = " + rightDisplayName + "." + r.toCol;
                                                 if (!seenConds.has(cond1)) {
                                                     seenConds.add(cond1);
@@ -6025,7 +6103,10 @@ window.registerSqlAutocomplete = (tables, views, columns, sps, functions, dotNet
                                     // 2. Bidirectional check: relations on targetEntry (still keep newly joined table first)
                                     if (targetEntry.targetObj && targetEntry.targetObj.relations && Array.isArray(targetEntry.targetObj.relations)) {
                                         targetEntry.targetObj.relations.forEach(r => {
-                                            if (tablesMatch(matchedTable.fullName, r.toTable) || tablesMatch(matchedTable.name, r.toTable)) {
+                                            var matchedMatches = tablesMatch(matchedTable.fullName, r.toTable)
+                                                || tablesMatch(matchedTable.name, r.toTable)
+                                                || (matchedTable.targetFullName && tablesMatch(matchedTable.targetFullName, r.toTable));
+                                            if (matchedMatches) {
                                                 var cond1 = leftDisplayName + "." + r.toCol + " = " + rightDisplayName + "." + r.fromCol;
                                                 if (!seenConds.has(cond1)) {
                                                     seenConds.add(cond1);
@@ -6083,22 +6164,35 @@ window.registerSqlAutocomplete = (tables, views, columns, sps, functions, dotNet
                 }
             }
 
-            if (suggestSps && window.sqlSps) {
-                window.sqlSps.forEach(sp => {
+            if (suggestSps) {
+                var pushSpSuggestion = function(sp, detailText, kindVal, sortPrefix) {
                     var paramsText = '';
                     if (sp.parameters && sp.parameters.length > 0) {
                         paramsText = '\n' + sp.parameters.map(p => `    ${p.name} = , /* ${p.type} */`).join('\n');
                     }
                     suggestions.push({
                         label: sp.fullName,
-                        kind: monaco.languages.CompletionItemKind.Method,
+                        kind: kindVal,
                         insertText: sp.fullName + paramsText,
-                        filterText: sp.name + " " + sp.fullName,
-                        sortText: String(sp.name.length).padStart(4, '0') + '_' + sp.name + '_' + sp.fullName,
+                        filterText: sp.name + " [" + sp.name + "] " + sp.fullName + (sp.schema ? (" " + sp.schema + "." + sp.name) : ""),
+                        sortText: sortPrefix + String(sp.name.length).padStart(4, '0') + '_' + sp.name + '_' + sp.fullName,
                         range: replaceRange,
-                        detail: 'Stored Procedure'
+                        detail: detailText
                     });
-                });
+                };
+
+                if (window.sqlSps) {
+                    window.sqlSps.forEach(function(sp) {
+                        pushSpSuggestion(sp, 'Stored Procedure', monaco.languages.CompletionItemKind.Method, '');
+                    });
+                }
+                if (window.sqlSynonyms) {
+                    window.sqlSynonyms.forEach(function(s) {
+                        if (s.targetKind === 'Procedure') {
+                            pushSpSuggestion(s, 'Synonym (Stored Procedure)', monaco.languages.CompletionItemKind.Reference, 'zzz_syn_');
+                        }
+                    });
+                }
             }
 
             var isExplicitSpPrefix = (!activeExecProc || canStartNewStmt) && (fullTypedWord.toLowerCase().startsWith('sp_') || fullTypedWord.toLowerCase() === 'sp');
@@ -6151,6 +6245,24 @@ window.registerSqlAutocomplete = (tables, views, columns, sps, functions, dotNet
                     });
                 }
 
+                if (window.sqlSynonyms) {
+                    window.sqlSynonyms.forEach(function(s) {
+                        if (s.targetKind !== 'Function') return;
+                        var fType = (s.functionType || "").toLowerCase();
+                        if (fType.indexOf('table') >= 0) return;
+                        suggestions.push({
+                            label: s.fullName,
+                            kind: monaco.languages.CompletionItemKind.Reference,
+                            insertText: s.fullName + '($0)',
+                            insertTextRules: monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet,
+                            filterText: s.name + " [" + s.name + "] " + s.fullName + (s.schema ? (" " + s.schema + "." + s.name) : ""),
+                            sortText: '0081_' + String(s.name.length).padStart(4, '0') + '_' + s.name,
+                            range: replaceRange,
+                            detail: s.functionType ? ('Synonym (Function - ' + s.functionType + ')') : 'Synonym (Function)'
+                        });
+                    });
+                }
+
                 sqlBuiltinFunctions.forEach(function(fn) {
                     suggestions.push({
                         label: fn.name,
@@ -6192,7 +6304,11 @@ window.registerSqlAutocomplete = (tables, views, columns, sps, functions, dotNet
             return { suggestions: suggestions };
         },
         resolveCompletionItem: async function(item, token) {
-            if (window.sqlDotNetHelper && (item.detail === 'Table' || item.detail === 'View' || item.detail === 'Stored Procedure' || (item.detail && item.detail.startsWith('Function')))) {
+            var isDocDetail = item.detail === 'Table'
+                || item.detail === 'View'
+                || item.detail === 'Stored Procedure'
+                || (item.detail && (item.detail.startsWith('Function') || item.detail.startsWith('Synonym (')));
+            if (window.sqlDotNetHelper && isDocDetail) {
                 try {
                     let doc = await window.sqlDotNetHelper.invokeMethodAsync('GetSchemaDocumentation', item.label);
                     if (doc) {
