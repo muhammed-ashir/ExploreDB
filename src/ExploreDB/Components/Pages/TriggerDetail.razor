@@ -1,0 +1,662 @@
+@page "/trigger/{FullName}"
+@using ExploreDB.Services
+@using BlazorMonaco.Editor
+@using BlazorMonaco
+@inject SchemaService SchemaService
+@inject ConnectionService ConnectionService
+@inject IJSRuntime JS
+@inject NavigationManager Navigation
+@inject QueryStateService QueryStateService
+@inject Microsoft.Extensions.Configuration.IConfiguration Config
+@inject ThemeService ThemeService
+@inject WindowManagerService WindowManager
+@implements IDisposable
+
+<div class="container-fluid">
+    @if (IsLoading)
+    {
+        <LoadingSpinner />
+    }
+    else if (Trigger == null)
+    {
+        <div class="alert alert-warning">Trigger not found: @FullName</div>
+    }
+    else
+    {
+        <!-- Header -->
+        <div class="row mb-4 align-items-center">
+            <div class="col">
+                <div class="d-flex align-items-center gap-3">
+                    <div class="d-flex flex-column overflow-hidden justify-content-center" style="min-width: 0;">
+                        <h5 class="mb-0 fw-bold text-wrap d-flex align-items-center gap-2" style="color: var(--app-text); letter-spacing: 0.5px; word-break: break-word;">
+                            @Trigger.Name
+                            <span class="badge bg-warning text-dark fw-normal align-middle" style="font-size: 0.45em; padding: 0.35em 0.6em;">@Trigger.TimingLabel TRIGGER</span>
+                            @if (Trigger.IsDisabled)
+                            {
+                                <span class="badge bg-danger text-white fw-normal align-middle" style="font-size: 0.45em; padding: 0.35em 0.6em;">DISABLED</span>
+                            }
+                            else
+                            {
+                                <span class="badge bg-success bg-opacity-25 text-success border border-success fw-normal align-middle" style="font-size: 0.45em; padding: 0.35em 0.6em;">ENABLED</span>
+                            }
+                            @if (!IsPopout)
+                            {
+                                <button class="btn btn-sm btn-outline-secondary border-0 ms-2" style="padding: 2px 6px;" title="Pop Out" @onclick="PopOutSchema"><i class="bi bi-box-arrow-up-right popout-icon"></i></button>
+                            }
+                        </h5>
+                        <small class="text-muted fw-bold" style="font-size: 0.7em; letter-spacing: 1px; margin-top: 2px;">
+                            @if (Trigger.ParentClass == "DDL")
+                            {
+                                <span>SCOPE: DATABASE (DDL)</span>
+                            }
+                            else
+                            {
+                                <span>SCHEMA: <span class="text-lowercase">@Trigger.Schema</span> • ON @Trigger.ParentType.ToUpperInvariant(): @Trigger.ParentSchema.@Trigger.ParentName</span>
+                            }
+                        </small>
+                    </div>
+                </div>
+            </div>
+            <div class="col-auto">
+                @if ((IsPopout && !IsPopoutRoot) || (!IsPopout && !string.IsNullOrEmpty(ReturnUrl)))
+                {
+                    <a href="javascript:void(0)" @onclick="NavigateBack" class="btn btn-outline-secondary d-inline-flex align-items-center gap-2 hover-scale transition-transform fw-medium rounded-pill px-3 py-1 shadow-sm" style="color: var(--app-text); border-color: var(--app-border);">
+                        <i class="bi bi-arrow-left"></i> Back
+                    </a>
+                }
+            </div>
+        </div>
+
+        <!-- Tabs Navigation -->
+        <ul class="nav nav-tabs border-secondary mb-4">
+            <li class="nav-item">
+                <a class="nav-link @(ActiveTab == "Overview" ? "active bg-transparent border-secondary border-bottom-0 fw-bold" : "text-muted border-transparent")"
+                   @onclick='() => SetActiveTab("Overview")' style="cursor:pointer; @(ActiveTab == "Overview" ? "color: var(--app-text) !important;" : "")">
+                    Overview
+                </a>
+            </li>
+            <li class="nav-item">
+                <a class="nav-link d-inline-flex align-items-baseline gap-2 @(ActiveTab == "Dependencies" ? "active bg-transparent border-secondary border-bottom-0 fw-bold" : "text-muted border-transparent")"
+                   @onclick='() => SetActiveTab("Dependencies")' style="cursor:pointer; @(ActiveTab == "Dependencies" ? "color: var(--app-text) !important;" : "")">
+                    <span>Dependencies</span>
+                    <i class="bi bi-info-circle text-muted" data-bs-tooltip="true" data-bs-title="objects referenced inside this trigger" data-bs-placement="top" style="font-size: 0.85em; opacity: 0.8;"></i>
+                </a>
+            </li>
+            <li class="nav-item">
+                <a class="nav-link @(ActiveTab == "Definition" ? "active bg-transparent border-secondary border-bottom-0 fw-bold" : "text-muted border-transparent")"
+                   @onclick='() => SetActiveTab("Definition")' style="cursor:pointer; @(ActiveTab == "Definition" ? "color: var(--app-text) !important;" : "")">
+                    Definition
+                </a>
+            </li>
+        </ul>
+
+        <div class="tab-content pb-5">
+            @if (ActiveTab == "Overview")
+            {
+                <div class="card glass-card" style="color: var(--app-text);">
+                    <div class="card-body">
+                        <div class="row py-2">
+                            <div class="col-md-3 text-muted fw-bold">Scope</div>
+                            <div class="col-md-9">@Trigger.ParentClass (@(Trigger.ParentClass == "DDL" ? "Database Trigger" : $"{Trigger.ParentType} Trigger"))</div>
+                        </div>
+                        <hr style="border-color: var(--app-border);" />
+                        <div class="row py-2 align-items-center">
+                            <div class="col-md-3 text-muted fw-bold">Parent Target</div>
+                            <div class="col-md-9">
+                                @if (!string.IsNullOrEmpty(Trigger.ParentFullName))
+                                {
+                                    var parentLink = BuildParentLink(Trigger);
+                                    <a href="@parentLink" class="text-decoration-none d-inline-flex align-items-center gap-2 fw-bold" style="color: var(--primary-color);">
+                                        <i class="bi @(Trigger.ParentType == "View" ? "bi-layout-text-window" : "bi-table")"></i>
+                                        <span>@Trigger.ParentFullName</span>
+                                        <i class="bi bi-arrow-right-short"></i>
+                                    </a>
+                                }
+                                else
+                                {
+                                    <span>Database-scoped (`ON DATABASE`)</span>
+                                }
+                            </div>
+                        </div>
+                        <hr style="border-color: var(--app-border);" />
+                        <div class="row py-2">
+                            <div class="col-md-3 text-muted fw-bold">Timing</div>
+                            <div class="col-md-9">@Trigger.TimingLabel</div>
+                        </div>
+                        <hr style="border-color: var(--app-border);" />
+                        <div class="row py-2">
+                            <div class="col-md-3 text-muted fw-bold">Status</div>
+                            <div class="col-md-9">
+                                @if (Trigger.IsDisabled)
+                                {
+                                    <span class="badge bg-danger bg-opacity-25 text-danger border border-danger">Disabled</span>
+                                }
+                                else
+                                {
+                                    <span class="badge bg-success bg-opacity-25 text-success border border-success">Enabled</span>
+                                }
+                            </div>
+                        </div>
+                        <hr style="border-color: var(--app-border);" />
+                        <div class="row py-2">
+                            <div class="col-md-3 text-muted fw-bold">Firing Events</div>
+                            <div class="col-md-9 d-flex flex-wrap gap-2">
+                                @if (Trigger.Events.Count == 0)
+                                {
+                                    <span class="text-muted">None recorded</span>
+                                }
+                                else
+                                {
+                                    @foreach (var ev in Trigger.Events)
+                                    {
+                                        <span class="badge font-monospace fw-normal" style="background-color: var(--app-surface-secondary); color: var(--app-text); border: 1px solid var(--app-border);">@ev</span>
+                                    }
+                                }
+                            </div>
+                        </div>
+                        @if (Trigger.CreatedDate.HasValue || Trigger.ModifiedDate.HasValue)
+                        {
+                            <hr style="border-color: var(--app-border);" />
+                            <div class="row py-2">
+                                <div class="col-md-3 text-muted fw-bold">Timestamps</div>
+                                <div class="col-md-9 text-muted small d-flex flex-wrap gap-4">
+                                    @if (Trigger.CreatedDate.HasValue)
+                                    {
+                                        <span><strong>Created:</strong> @Trigger.CreatedDate.Value.ToString("yyyy-MM-dd HH:mm:ss")</span>
+                                    }
+                                    @if (Trigger.ModifiedDate.HasValue)
+                                    {
+                                        <span><strong>Modified:</strong> @Trigger.ModifiedDate.Value.ToString("yyyy-MM-dd HH:mm:ss")</span>
+                                    }
+                                </div>
+                            </div>
+                        }
+                    </div>
+                </div>
+            }
+            else if (ActiveTab == "Dependencies")
+            {
+                <div class="card glass-card" style="color: var(--app-text);">
+                    <div class="card-body">
+                        @if (Trigger.Dependencies.Count == 0)
+                        {
+                            <div class="d-flex justify-content-center align-items-center bg-transparent rounded" style="padding: 3rem 1rem; border: 1px solid var(--app-border);">
+                                <div class="text-muted">No referenced objects found for this trigger.</div>
+                            </div>
+                        }
+                        else
+                        {
+                            <div class="mb-4" style="max-width: 500px;">
+                                <div class="input-group shadow-sm flex-nowrap">
+                                    <input type="text"
+                                           class="form-control shadow-none @(!string.IsNullOrEmpty(DepSearchTerm) ? "border-end-0" : "")"
+                                           style="background-color: var(--app-input-bg); color: var(--app-input-text); border-color: var(--app-input-border);"
+                                           placeholder="Search referenced objects..."
+                                           @bind="DepSearchTerm"
+                                           @bind:event="oninput" />
+                                    @if (!string.IsNullOrEmpty(DepSearchTerm))
+                                    {
+                                        <button class="btn btn-outline-secondary border-start-0" style="background-color: var(--app-input-bg); color: var(--app-text-muted); border-color: var(--app-input-border);" title="Clear filter" @onclick="() => DepSearchTerm = string.Empty">
+                                            <i class="bi bi-x-lg"></i>
+                                        </button>
+                                    }
+                                    <button class="btn @(DepCaseSensitive ? "btn-primary text-white" : "btn-outline-secondary") px-3" style="z-index: 0; border-color: var(--app-input-border); @(DepCaseSensitive ? "" : "background-color: var(--app-input-bg); color: var(--app-text-muted);")" title="Match Case" @onclick="() => DepCaseSensitive = !DepCaseSensitive">
+                                        <span style="font-family: Georgia, serif; font-weight: bold; font-size: 0.9em; letter-spacing: 0.5px;">Aa</span>
+                                    </button>
+                                    <button class="btn @(DepMatchWholeWord ? "btn-primary text-white" : "btn-outline-secondary") px-3" style="z-index: 0; border-color: var(--app-input-border); @(DepMatchWholeWord ? "" : "background-color: var(--app-input-bg); color: var(--app-text-muted);")" title="Match Whole Word" @onclick="() => { DepMatchWholeWord = !DepMatchWholeWord; if (DepMatchWholeWord) DepExactMatch = false; }">
+                                        <span style="font-family: monospace; font-weight: bold; font-size: 0.9em;">[ab]</span>
+                                    </button>
+                                    <button class="btn @(DepExactMatch ? "btn-primary text-white" : "btn-outline-secondary") px-3" style="z-index: 0; border-color: var(--app-input-border); @(DepExactMatch ? "" : "background-color: var(--app-input-bg); color: var(--app-text-muted);")" title="Exact Match" @onclick="() => { DepExactMatch = !DepExactMatch; if (DepExactMatch) DepMatchWholeWord = false; }">
+                                        <i class="bi bi-bullseye fs-6"></i>
+                                    </button>
+                                </div>
+                            </div>
+
+                            @if (!FilteredDependencies.Any())
+                            {
+                                <div class="d-flex justify-content-center align-items-center bg-transparent rounded" style="padding: 3rem 1rem; border: 1px solid var(--app-border);">
+                                    <div class="text-muted">No matching referenced objects found.</div>
+                                </div>
+                            }
+                            else
+                            {
+                                <div class="row g-3">
+                                    @foreach (var dep in FilteredDependencies)
+                                    {
+                                        var link = BuildObjectLink(dep);
+                                        var isGlow = _glowTarget != null && _glowTarget.Equals(dep.FullName, StringComparison.OrdinalIgnoreCase);
+                                        var iconClass = dep.Type switch
+                                        {
+                                            "Table" => "text-primary",
+                                            "View" => "text-success",
+                                            "Procedure" => "text-warning font-monospace",
+                                            "Function" => "text-info font-monospace",
+                                            _ => "text-secondary"
+                                        };
+                                        <div class="col-md-6 col-12">
+                                            @if (link != null)
+                                            {
+                                                <a id="@($"item-{dep.FullName.Replace("[", "").Replace("]", "")}")" href="@link" class="card text-decoration-none h-100 hover-scale transition-transform @(isGlow ? "glow-highlight" : "")"
+                                                   style="background-color: var(--app-surface-secondary); border: 1px solid var(--app-border);"
+                                                   data-bs-tooltip="true" data-bs-html="true" data-bs-title="<b>Type:</b> @dep.Type<br/><b>Name:</b> @dep.Name<br/><b>Schema:</b> @dep.Schema.ToLower()" data-bs-placement="bottom">
+                                                    <div class="card-body py-3 px-4 d-flex align-items-center justify-content-between gap-3">
+                                                        <div class="d-flex align-items-center gap-3 overflow-hidden" style="min-width: 0;">
+                                                            <div class="@iconClass fw-bold fs-4 flex-shrink-0">
+                                                                @if (dep.Type is "Procedure" or "Function")
+                                                                {
+                                                                    @("{}")
+                                                                }
+                                                                else if (dep.Type == "Table")
+                                                                {
+                                                                    <i class="bi bi-table"></i>
+                                                                }
+                                                                else if (dep.Type == "View")
+                                                                {
+                                                                    <i class="bi bi-layout-text-window"></i>
+                                                                }
+                                                                else
+                                                                {
+                                                                    <i class="bi bi-diagram-3"></i>
+                                                                }
+                                                            </div>
+                                                            <div class="overflow-hidden" style="min-width: 0;">
+                                                                <div class="fw-bold mb-1 text-truncate" style="font-size: 1.05rem; color: var(--app-text);">@dep.Name</div>
+                                                                <div class="text-muted fw-bold text-truncate" style="font-size: 0.7rem; letter-spacing: 0.5px;">SCHEMA: <span class="text-lowercase">@dep.Schema</span></div>
+                                                            </div>
+                                                        </div>
+                                                        <span class="badge bg-secondary bg-opacity-25 border border-secondary flex-shrink-0" style="font-size: 0.65rem; color: var(--app-text);">@dep.Type.ToUpperInvariant()</span>
+                                                    </div>
+                                                </a>
+                                            }
+                                            else
+                                            {
+                                                <div class="card h-100" style="background-color: var(--app-surface-secondary); border: 1px solid var(--app-border);">
+                                                    <div class="card-body py-3 px-4 d-flex align-items-center justify-content-between gap-3">
+                                                        <div class="overflow-hidden" style="min-width: 0;">
+                                                            <div class="fw-bold mb-1 text-truncate" style="font-size: 1.05rem; color: var(--app-text);">@dep.Name</div>
+                                                            <div class="text-muted fw-bold text-truncate" style="font-size: 0.7rem; letter-spacing: 0.5px;">SCHEMA: <span class="text-lowercase">@dep.Schema</span></div>
+                                                        </div>
+                                                        <span class="badge bg-secondary bg-opacity-25 border border-secondary flex-shrink-0" style="font-size: 0.65rem; color: var(--app-text);">@dep.Type.ToUpperInvariant()</span>
+                                                    </div>
+                                                </div>
+                                            }
+                                        </div>
+                                    }
+                                </div>
+                            }
+                        }
+                    </div>
+                </div>
+            }
+            else if (ActiveTab == "Definition")
+            {
+                <div class="card glass-card @(IsDefinitionExpanded ? "position-fixed top-0 start-0 w-100 h-100 m-0 rounded-0" : "mb-4")"
+                     style="@(IsDefinitionExpanded ? "z-index: 2100; height: 100vh; background-color: var(--app-bg);" : "border: 1px solid var(--app-border); color: var(--app-text);")"
+                     @onkeydown="HandleDefinitionKeyDown" tabindex="@(IsDefinitionExpanded ? "0" : "-1")">
+                    <div class="card-header py-2 px-3 d-flex justify-content-between align-items-center detail-card-header" style="border-bottom: 1px solid var(--app-border);">
+                        <span class="fw-bold" style="font-size: 0.95rem;">
+                            @(IsDefinitionExpanded ? $"{Trigger.Name} — Trigger Definition" : "Trigger Definition")
+                        </span>
+                        <div class="d-flex align-items-center gap-2">
+                            @if (!IsDefinitionLoading && !string.IsNullOrEmpty(Trigger?.Definition))
+                            {
+                                <button class="btn btn-sm btn-outline-secondary d-flex align-items-center gap-1 @(DefinitionCopied ? "btn-success text-white" : "")"
+                                        @onclick="CopyDefinition" title="Copy to clipboard">
+                                    <i class="bi @(DefinitionCopied ? "bi-check2" : "bi-clipboard")"></i> @(DefinitionCopied ? "Copied" : "Copy")
+                                </button>
+                                <button type="button" class="btn btn-sm btn-outline-secondary d-flex align-items-center gap-1 shadow-sm"
+                                        @onclick="@(() => LoadAndRunQuery(Trigger.Definition, $"{Trigger.Name}_Def.sql"))" title="Open in Query Runner">
+                                    <i class="bi bi-box-arrow-up-right"></i> <span>Open in Editor</span>
+                                </button>
+                                <button class="btn btn-sm btn-outline-secondary d-flex align-items-center justify-content-center"
+                                        @onclick="ToggleExpandDefinition"
+                                        title="@(IsDefinitionExpanded ? "Restore down (Esc)" : "Expand to full screen")">
+                                    <i class="bi @(IsDefinitionExpanded ? "bi-fullscreen-exit" : "bi-arrows-fullscreen")"></i>
+                                </button>
+                            }
+                        </div>
+                    </div>
+                    <div class="card-body p-0 position-relative" style="@(IsDefinitionExpanded ? "height: calc(100vh - 49px);" : "")">
+                        @if (IsDefinitionLoading)
+                        {
+                            <div class="d-flex justify-content-center align-items-center" style="padding: 4rem 1rem;">
+                                <div class="spinner-border text-secondary" role="status" style="width: 1.5rem; height: 1.5rem;">
+                                    <span class="visually-hidden">Loading...</span>
+                                </div>
+                                <span class="ms-3 text-muted small">Loading trigger definition...</span>
+                            </div>
+                        }
+                        else if (string.IsNullOrEmpty(Trigger?.Definition))
+                        {
+                            <div class="d-flex justify-content-center align-items-center" style="padding: 4rem 1rem;">
+                                <span class="text-muted">Definition not available. The trigger may be encrypted or you may lack VIEW DEFINITION permission.</span>
+                            </div>
+                        }
+                        else
+                        {
+                            <div style="@(IsDefinitionExpanded ? "height: 100%;" : "height: 500px; min-height: 300px; resize: vertical;") overflow: hidden;">
+                                <StandaloneCodeEditor @ref="_definitionEditor" Id="trigger-definition-editor" CssClass="w-100 h-100" ConstructionOptions="DefinitionEditorOptions" />
+                            </div>
+                        }
+                    </div>
+                </div>
+            }
+        </div>
+    }
+</div>
+
+@if (ShowLimitAlert)
+{
+    <div class="modal fade show d-block" tabindex="-1" style="background-color: rgba(0,0,0,0.6); backdrop-filter: blur(4px); z-index: 2000;">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content shadow-lg" style="background: var(--app-surface); color: var(--app-text); border: 1px solid var(--app-border);">
+                <div class="modal-header" style="border-bottom: 1px solid var(--app-border);">
+                    <h5 class="modal-title text-warning"><i class="bi bi-exclamation-triangle-fill me-2"></i>Tab Limit Reached</h5>
+                    <button type="button" class="btn-close @(ThemeService.IsDark ? "btn-close-white" : "")" @onclick="() => ShowLimitAlert = false"></button>
+                </div>
+                <div class="modal-body">
+                    <p class="mb-0">You have reached the maximum limit of <strong>@(Config.GetValue<int>("MaxOpenTabs", 20))</strong> open query tabs.</p>
+                </div>
+                <div class="modal-footer" style="border-top: 1px solid var(--app-border);">
+                    <button type="button" class="btn btn-primary px-4" @onclick="() => ShowLimitAlert = false">Got it</button>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+@if (ShowPopoutLimitAlert)
+{
+    <div class="modal fade show d-block" tabindex="-1" style="background-color: rgba(0,0,0,0.6); backdrop-filter: blur(4px); z-index: 2000;">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content shadow-lg" style="background: var(--app-surface); color: var(--app-text); border: 1px solid var(--app-border);">
+                <div class="modal-header" style="border-bottom: 1px solid var(--app-border);">
+                    <h5 class="modal-title text-warning"><i class="bi bi-exclamation-triangle-fill me-2"></i>Popout Limit Reached</h5>
+                    <button type="button" class="btn-close @(ThemeService.IsDark ? "btn-close-white" : "")" @onclick="() => ShowPopoutLimitAlert = false"></button>
+                </div>
+                <div class="modal-body">
+                    <p class="mb-0">You have reached the maximum limit of <strong>@(Config.GetValue<int>("MaxSchemaPopouts", 5))</strong> open popout windows.</p>
+                </div>
+                <div class="modal-footer" style="border-top: 1px solid var(--app-border);">
+                    <button type="button" class="btn btn-primary px-4" @onclick="() => ShowPopoutLimitAlert = false">Got it</button>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public string FullName { get; set; } = string.Empty;
+    [SupplyParameterFromQuery] public string? ReturnUrl { get; set; }
+
+    [CascadingParameter(Name = "IsPopout")] public bool IsPopout { get; set; }
+    [CascadingParameter(Name = "IsPopoutRoot")] public bool IsPopoutRoot { get; set; }
+
+    private TriggerInfo? Trigger;
+    private bool IsLoading = true;
+    private string ActiveTab = "Overview";
+    private bool IsDefinitionLoading = false;
+    private bool DefinitionCopied = false;
+    private bool IsDefinitionExpanded = false;
+    private StandaloneCodeEditor? _definitionEditor;
+    private bool ShowLimitAlert = false;
+    private bool ShowPopoutLimitAlert = false;
+
+    private string DepSearchTerm = string.Empty;
+    private bool DepCaseSensitive = false;
+    private bool DepMatchWholeWord = false;
+    private bool DepExactMatch = false;
+
+    private static readonly Dictionary<string, string> _schemaTabCache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Dictionary<string, string> _schemaLastClickedCache = new(StringComparer.OrdinalIgnoreCase);
+    private string? _glowTarget;
+    private bool _hasScrolledToGlow = false;
+    private IDisposable? _locationChangingRegistration;
+
+    private IEnumerable<Dependency> FilteredDependencies
+    {
+        get
+        {
+            if (Trigger == null) return Array.Empty<Dependency>();
+            if (string.IsNullOrWhiteSpace(DepSearchTerm)) return Trigger.Dependencies;
+            return Trigger.Dependencies.Where(d =>
+                SchemaObjectSearchHelper.Matches(d.Name, d.Schema, DepSearchTerm, DepCaseSensitive, DepMatchWholeWord, DepExactMatch));
+        }
+    }
+
+    protected override void OnInitialized()
+    {
+        ThemeService.OnThemeChanged += HandleThemeChanged;
+        _locationChangingRegistration = Navigation.RegisterLocationChangingHandler(OnLocationChanging);
+    }
+
+    private void HandleThemeChanged() => InvokeAsync(StateHasChanged);
+
+    private ValueTask OnLocationChanging(LocationChangingContext context)
+    {
+        if (!string.IsNullOrEmpty(FullName))
+        {
+            var decoded = Uri.UnescapeDataString(FullName);
+            _schemaTabCache[decoded] = ActiveTab;
+            try
+            {
+                var targetUri = Navigation.ToAbsoluteUri(context.TargetLocation);
+                var targetSegment = targetUri.Segments.LastOrDefault()?.TrimEnd('/');
+                if (!string.IsNullOrEmpty(targetSegment) && targetSegment != "triggers" && targetSegment != "runner")
+                {
+                    _schemaLastClickedCache[decoded] = Uri.UnescapeDataString(targetSegment);
+                }
+            }
+            catch { }
+        }
+        return ValueTask.CompletedTask;
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        IsLoading = true;
+        await Task.Yield();
+
+        if (!SchemaService.AreTriggersLoaded)
+        {
+            await SchemaService.LoadTriggersAsync();
+        }
+
+        var decoded = Uri.UnescapeDataString(FullName);
+        Trigger = SchemaService.Triggers.FirstOrDefault(t => t.FullName.Equals(decoded, StringComparison.OrdinalIgnoreCase));
+
+        if (Trigger != null && !Trigger.AreDependenciesLoaded)
+        {
+            await SchemaService.LoadTriggerDependenciesAsync(Trigger.FullName);
+        }
+
+        DepSearchTerm = string.Empty;
+        ActiveTab = _schemaTabCache.TryGetValue(decoded, out var savedTab) ? savedTab : "Overview";
+
+        if (ActiveTab == "Definition" && Trigger != null && !Trigger.IsDefinitionLoaded)
+        {
+            await SchemaService.LoadDefinitionAsync(Trigger.FullName);
+        }
+
+        if (_schemaLastClickedCache.TryGetValue(decoded, out _glowTarget))
+            _hasScrolledToGlow = false;
+        else
+            _glowTarget = null;
+
+        IsLoading = false;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            try { await JS.InvokeVoidAsync("scrollToMainTop"); } catch { }
+        }
+
+        if (!IsLoading && !_hasScrolledToGlow && !string.IsNullOrEmpty(_glowTarget))
+        {
+            _hasScrolledToGlow = true;
+            var targetId = $"item-{_glowTarget.Replace("[", "").Replace("]", "")}";
+            try
+            {
+                await JS.InvokeVoidAsync("eval", $@"
+                    setTimeout(function() {{
+                        var el = document.getElementById('{targetId}');
+                        if (el) {{
+                            el.scrollIntoView({{ behavior: 'smooth', block: 'center' }});
+                        }}
+                    }}, 150);
+                ");
+            }
+            catch { }
+        }
+    }
+
+    private async Task SetActiveTab(string tab)
+    {
+        ActiveTab = tab;
+        if (tab != "Definition")
+        {
+            IsDefinitionExpanded = false;
+        }
+        if (tab == "Definition" && Trigger != null && !Trigger.IsDefinitionLoaded && !IsDefinitionLoading)
+        {
+            IsDefinitionLoading = true;
+            await SchemaService.LoadDefinitionAsync(Trigger.FullName);
+            IsDefinitionLoading = false;
+        }
+        if (tab == "Definition" && _definitionEditor != null && Trigger?.Definition != null)
+        {
+            await _definitionEditor.SetValue(Trigger.Definition);
+        }
+    }
+
+    private async Task ToggleExpandDefinition()
+    {
+        IsDefinitionExpanded = !IsDefinitionExpanded;
+        StateHasChanged();
+        await Task.Delay(50);
+        if (_definitionEditor != null)
+        {
+            await _definitionEditor.Layout();
+        }
+    }
+
+    private async Task HandleDefinitionKeyDown(KeyboardEventArgs e)
+    {
+        if (IsDefinitionExpanded && e.Key == "Escape")
+        {
+            await ToggleExpandDefinition();
+        }
+    }
+
+    private StandaloneEditorConstructionOptions DefinitionEditorOptions(StandaloneCodeEditor editor) => new()
+    {
+        Language = "sql",
+        Theme = ThemeService.IsDark ? "vs-dark" : "vs",
+        Value = Trigger?.Definition ?? "",
+        AutomaticLayout = true,
+        ReadOnly = true,
+        Minimap = new EditorMinimapOptions { Enabled = false },
+        LineNumbers = "on",
+        ScrollBeyondLastLine = false,
+        FontSize = 14,
+        OverviewRulerBorder = false,
+        HideCursorInOverviewRuler = true,
+        FixedOverflowWidgets = true,
+        Scrollbar = new EditorScrollbarOptions { UseShadows = false }
+    };
+
+    private async Task CopyDefinition()
+    {
+        if (string.IsNullOrEmpty(Trigger?.Definition)) return;
+        await JS.InvokeVoidAsync("navigator.clipboard.writeText", Trigger.Definition);
+        DefinitionCopied = true;
+        StateHasChanged();
+        await Task.Delay(1500);
+        DefinitionCopied = false;
+    }
+
+    private async Task LoadAndRunQuery(string queryText, string tabName)
+    {
+        if (QueryStateService.Tabs.Count >= Config.GetValue<int>("MaxOpenTabs", 20))
+        {
+            ShowLimitAlert = true;
+            return;
+        }
+
+        var newTab = new ExploreDB.Services.QueryTab
+        {
+            Name = tabName,
+            Content = queryText,
+            ConnectionString = ConnectionService.ConnectionString,
+            ConnectionName = ConnectionService.SavedConnections.FirstOrDefault(c => c.ConnectionString == ConnectionService.ConnectionString)?.Name ?? ""
+        };
+        QueryStateService.Tabs.Add(newTab);
+        QueryStateService.ActiveTabId = newTab.Id;
+        await QueryStateService.SaveTabsAsync();
+
+        if (IsPopout) WindowManager.NavigateMainWindow("/runner");
+        else Navigation.NavigateTo("/runner");
+    }
+
+    private string BuildParentLink(TriggerInfo tr)
+    {
+        var prefix = tr.ParentType == "View" ? "/view" : "/table";
+        var baseLink = $"{prefix}/{Uri.EscapeDataString(tr.ParentFullName ?? "")}";
+        var currentRoute = Navigation.ToBaseRelativePath(Navigation.Uri);
+        return string.IsNullOrWhiteSpace(currentRoute) ? baseLink : $"{baseLink}?returnUrl={Uri.EscapeDataString(currentRoute)}";
+    }
+
+    private string? BuildObjectLink(Dependency dep)
+    {
+        var prefix = dep.Type switch
+        {
+            "Table" => "/table",
+            "View" => "/view",
+            "Procedure" => "/proc",
+            "Function" => "/function",
+            "Synonym" => "/synonym",
+            "Sequence" => "/sequence",
+            _ => null
+        };
+        if (prefix == null) return null;
+
+        var baseLink = $"{prefix}/{Uri.EscapeDataString(dep.FullName)}";
+        var currentRoute = Navigation.ToBaseRelativePath(Navigation.Uri);
+        return string.IsNullOrWhiteSpace(currentRoute) ? baseLink : $"{baseLink}?returnUrl={Uri.EscapeDataString(currentRoute)}";
+    }
+
+    private void PopOutSchema()
+    {
+        var startPath = $"/trigger/{Uri.EscapeDataString(FullName)}";
+        var windowTitle = string.IsNullOrEmpty(Trigger?.Schema)
+            ? $"{Trigger?.Name} (Trigger)"
+            : $"{Trigger?.Schema}.{Trigger?.Name} (Trigger)";
+        if (!WindowManager.OpenSchemaPopout(startPath, windowTitle))
+        {
+            ShowPopoutLimitAlert = true;
+        }
+    }
+
+    private async Task NavigateBack()
+    {
+        if (IsPopout)
+        {
+            await JS.InvokeVoidAsync("history.back");
+            return;
+        }
+        if (!string.IsNullOrWhiteSpace(ReturnUrl))
+        {
+            Navigation.NavigateTo(ReturnUrl);
+            return;
+        }
+        Navigation.NavigateTo("/triggers");
+    }
+
+    public void Dispose()
+    {
+        ThemeService.OnThemeChanged -= HandleThemeChanged;
+        _locationChangingRegistration?.Dispose();
+    }
+}

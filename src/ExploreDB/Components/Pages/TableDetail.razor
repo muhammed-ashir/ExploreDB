@@ -93,6 +93,12 @@
                 </a>
             </li>
             <li class="nav-item">
+                <a class="nav-link @(ActiveTab == "Indexes" ? "active bg-transparent border-secondary border-bottom-0 fw-bold" : "text-muted border-transparent")"
+                   @onclick='() => SetActiveTab("Indexes")' style="cursor:pointer; @(ActiveTab == "Indexes" ? "color: var(--app-text) !important;" : "")">
+                    Indexes
+                </a>
+            </li>
+            <li class="nav-item">
                 <a class="nav-link d-inline-flex align-items-baseline gap-2 @(ActiveTab == "UsedBy" ? "active bg-transparent border-secondary border-bottom-0 fw-bold" : "text-muted border-transparent")"
                    @onclick='() => SetActiveTab("UsedBy")' style="cursor:pointer; @(ActiveTab == "UsedBy" ? "color: var(--app-text) !important;" : "")">
                     <span>Used By</span>
@@ -485,14 +491,162 @@
                 </div>
                 }
             }
+            else if (ActiveTab == "Indexes")
+            {
+                <!-- Indexes Tab -->
+                @if (IsIndexesLoading)
+                {
+                    <div class="d-flex justify-content-center align-items-center" style="padding: 4rem 1rem;">
+                        <div class="spinner-border text-secondary" role="status" style="width: 1.5rem; height: 1.5rem;">
+                            <span class="visually-hidden">Loading...</span>
+                        </div>
+                        <span class="ms-3 text-muted small">Loading table indexes...</span>
+                    </div>
+                }
+                else if (Table.Indexes.Count == 0)
+                {
+                    <div class="d-flex justify-content-center align-items-center bg-transparent rounded overflow-hidden position-relative" style="padding: 3rem 1rem; width: 100%; border: 1px solid #444;">
+                        <div class="text-muted">No indexes defined on this table (Heap).</div>
+                    </div>
+                }
+                else
+                {
+                    <div class="card glass-card text-white">
+                        <div class="card-body">
+                            <div class="mb-4 d-flex flex-wrap align-items-center gap-3">
+                                <div class="flex-grow-1" style="min-width: 300px; max-width: 500px;">
+                                    <div class="input-group shadow-sm flex-nowrap">
+                                        <input type="text"
+                                               class="form-control bg-dark text-white border-secondary shadow-none @(!string.IsNullOrEmpty(IndexSearchTerm) ? "border-end-0" : "")" style="min-width: 200px;"
+                                               placeholder="Search indexes or columns..."
+                                               @bind="IndexSearchTerm"
+                                               @bind:event="oninput" />
+                                        @if (!string.IsNullOrEmpty(IndexSearchTerm))
+                                        {
+                                            <button class="btn btn-outline-secondary bg-dark text-muted border-secondary border-start-0" title="Clear filter" @onclick="() => IndexSearchTerm = string.Empty">
+                                                <i class="bi bi-x-lg"></i>
+                                            </button>
+                                        }
+                                        <button class="btn @(IndexSearchCaseSensitive ? "btn-primary" : "btn-outline-secondary bg-dark text-muted") border-secondary px-3" style="z-index: 0;" title="Match Case" @onclick="() => IndexSearchCaseSensitive = !IndexSearchCaseSensitive">
+                                            <span style="font-family: Georgia, serif; font-weight: bold; font-size: 0.9em; letter-spacing: 0.5px;">Aa</span>
+                                        </button>
+                                        <button class="btn @(IndexSearchMatchWholeWord ? "btn-primary" : "btn-outline-secondary bg-dark text-muted") border-secondary px-3" style="z-index: 0;" title="Match Whole Word" @onclick="() => { IndexSearchMatchWholeWord = !IndexSearchMatchWholeWord; if (IndexSearchMatchWholeWord) IndexSearchExactMatch = false; }">
+                                            <span style="font-family: monospace; font-weight: bold; font-size: 0.9em;">[ab]</span>
+                                        </button>
+                                        <button class="btn @(IndexSearchExactMatch ? "btn-primary" : "btn-outline-secondary bg-dark text-muted") border-secondary px-3" style="z-index: 0;" title="Exact Match" @onclick="() => { IndexSearchExactMatch = !IndexSearchExactMatch; if (IndexSearchExactMatch) IndexSearchMatchWholeWord = false; }">
+                                            <i class="bi bi-bullseye fs-6"></i>
+                                        </button>
+                                    </div>
+                                </div>
+                                <div class="text-muted small ms-auto">
+                                    Showing @FilteredIndexes.Count() of @Table.Indexes.Count indexes
+                                </div>
+                            </div>
+
+                            @if (!FilteredIndexes.Any())
+                            {
+                                <div class="d-flex justify-content-center align-items-center bg-transparent rounded overflow-hidden position-relative" style="padding: 3rem 1rem; width: 100%; border: 1px solid #444;">
+                                    <div class="text-muted">No matching indexes found.</div>
+                                </div>
+                            }
+                            else
+                            {
+                                <div class="d-flex flex-column gap-3">
+                                    @foreach (var idx in FilteredIndexes)
+                                    {
+                                        var idxDdl = BuildCreateIndexScript(Table, idx);
+                                        var isIdxCopied = CopiedIndexName == idx.Name;
+                                        <div class="p-3 rounded" style="background-color: var(--app-surface-secondary); border: 1px solid var(--app-border); color: var(--app-text);">
+                                            <div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-2">
+                                                <div class="d-flex flex-wrap align-items-center gap-2">
+                                                    <span class="fw-bold font-monospace" style="font-size: 1rem; color: var(--app-text);">@idx.Name</span>
+                                                    @if (idx.IsPrimaryKey)
+                                                    {
+                                                        <span class="badge bg-warning text-dark">PRIMARY KEY</span>
+                                                    }
+                                                    else if (idx.IsUniqueConstraint)
+                                                    {
+                                                        <span class="badge bg-info text-dark">UNIQUE CONSTRAINT</span>
+                                                    }
+                                                    else if (idx.IsUnique)
+                                                    {
+                                                        <span class="badge bg-info bg-opacity-25 text-info border border-info">UNIQUE</span>
+                                                    }
+                                                    <span class="badge font-monospace fw-normal" style="background-color: var(--app-surface); color: var(--app-text-muted); border: 1px solid var(--app-border);">@idx.TypeDesc</span>
+                                                    @if (idx.HasFilter)
+                                                    {
+                                                        <span class="badge bg-secondary bg-opacity-25 border border-secondary" style="color: var(--app-text);">FILTERED</span>
+                                                    }
+                                                    @if (idx.IsDisabled)
+                                                    {
+                                                        <span class="badge bg-danger bg-opacity-25 text-danger border border-danger">DISABLED</span>
+                                                    }
+                                                    @if (idx.FillFactor > 0)
+                                                    {
+                                                        <span class="badge fw-normal" style="background-color: var(--app-surface); color: var(--app-text-muted); border: 1px solid var(--app-border);">FILLFACTOR @(idx.FillFactor)%</span>
+                                                    }
+                                                </div>
+                                                <div class="d-flex align-items-center gap-2">
+                                                    <button type="button" class="btn btn-sm btn-outline-secondary d-flex align-items-center gap-1 @(isIdxCopied ? "btn-success text-white" : "")"
+                                                            @onclick="() => CopyIndexScript(idx.Name, idxDdl)" title="Copy index DDL script">
+                                                        <i class="bi @(isIdxCopied ? "bi-check2" : "bi-clipboard")"></i> @(isIdxCopied ? "Copied" : "Copy DDL")
+                                                    </button>
+                                                    <button type="button" class="btn btn-sm btn-outline-secondary d-flex align-items-center gap-1"
+                                                            @onclick="@(() => LoadAndRunQuery(idxDdl, $"{idx.Name}.sql"))" title="Open index DDL in Query Runner">
+                                                        <i class="bi bi-box-arrow-up-right"></i> Editor
+                                                    </button>
+                                                </div>
+                                            </div>
+
+                                            @if (idx.KeyColumns.Count > 0)
+                                            {
+                                                <div class="d-flex flex-wrap align-items-center gap-2 mt-2">
+                                                    <span class="text-muted small fw-bold" style="min-width: 72px;">Keys:</span>
+                                                    @foreach (var col in idx.KeyColumns)
+                                                    {
+                                                        <span class="badge font-monospace fw-normal" style="background-color: var(--app-surface); color: var(--app-text); border: 1px solid var(--app-border);">
+                                                            @col.Name <span class="text-muted ms-1">@(col.IsDescending ? "DESC" : "ASC")</span>
+                                                        </span>
+                                                    }
+                                                </div>
+                                            }
+
+                                            @if (idx.IncludedColumns.Count > 0)
+                                            {
+                                                <div class="d-flex flex-wrap align-items-center gap-2 mt-2">
+                                                    <span class="text-muted small fw-bold" style="min-width: 72px;">Include:</span>
+                                                    @foreach (var col in idx.IncludedColumns)
+                                                    {
+                                                        <span class="badge bg-secondary bg-opacity-25 border border-secondary font-monospace fw-normal" style="color: var(--app-text);">
+                                                            @col.Name
+                                                        </span>
+                                                    }
+                                                </div>
+                                            }
+
+                                            @if (idx.HasFilter && !string.IsNullOrEmpty(idx.FilterDefinition))
+                                            {
+                                                <div class="d-flex flex-wrap align-items-center gap-2 mt-2">
+                                                    <span class="text-muted small fw-bold" style="min-width: 72px;">Filter:</span>
+                                                    <code class="small px-2 py-1 rounded">@idx.FilterDefinition</code>
+                                                </div>
+                                            }
+                                        </div>
+                                    }
+                                </div>
+                            }
+                        </div>
+                    </div>
+                }
+            }
             else if (ActiveTab == "UsedBy")
             {
                 <!-- Used By Tab -->
                 <div class="text-white mt-1">
-                    @if ((Table.ReferencedByViews.Count + Table.ReferencedBySPs.Count) == 0)
+                    @if ((Table.ReferencedByViews.Count + Table.ReferencedBySPs.Count + Table.ReferencedByTriggers.Count) == 0)
                     {
                         <div class="d-flex justify-content-center align-items-center bg-transparent rounded overflow-hidden position-relative" style="padding: 3rem 1rem; width: 100%; border: 1px solid #444;">
-                            <div class="text-muted">No views or procedures reference this table.</div>
+                            <div class="text-muted">No views, procedures, functions, or triggers reference this table.</div>
                         </div>
                     }
                     else
@@ -541,6 +695,12 @@
                                         Function
                                     </label>
                                 </div>
+                                <div class="form-check m-0">
+                                    <input class="form-check-input bg-dark border-secondary cursor-pointer" type="checkbox" id="checkShowTriggers" @bind="UsedByShowTriggers">
+                                    <label class="form-check-label text-light small cursor-pointer user-select-none" for="checkShowTriggers">
+                                        Trigger
+                                    </label>
+                                </div>
                             </div>
                         </div>
                         <div>
@@ -558,26 +718,37 @@
                                         var isGlow = _glowTarget != null && _glowTarget.Equals(dep.FullName, StringComparison.OrdinalIgnoreCase);
                                         var isProc = dep.Type.Contains("Procedure", StringComparison.OrdinalIgnoreCase) || dep.Type == "SP";
                                         var isFunc = dep.Type.Contains("Function", StringComparison.OrdinalIgnoreCase);
-                                        var link = isProc ? BuildProcLink(dep.FullName) : isFunc ? BuildFuncLink(dep.FullName) : BuildObjectLink(dep.FullName);
-                                        var iconClass = isProc ? "text-warning font-monospace" : isFunc ? "text-info font-monospace" : "text-success";
+                                        var isTrigger = dep.Type.Contains("Trigger", StringComparison.OrdinalIgnoreCase);
+                                        var link = isTrigger ? BuildTriggerLink(dep.FullName) : isProc ? BuildProcLink(dep.FullName) : isFunc ? BuildFuncLink(dep.FullName) : BuildObjectLink(dep.FullName);
+                                        var iconClass = isTrigger ? "text-danger" : isProc ? "text-warning font-monospace" : isFunc ? "text-info font-monospace" : "text-success";
                                         <div class="col-md-6 col-12">
                                             <a id="@($"item-{dep.FullName.Replace("[", "").Replace("]", "")}")" href="@link" class="card text-decoration-none h-100 hover-scale transition-transform @(isGlow ? "glow-highlight" : "")" style="background-color: rgba(0, 0, 0, 0.2); border: 1px solid rgba(255, 255, 255, 0.1);"
                                                data-bs-tooltip="true" data-bs-html="true" data-bs-title="<b>Type:</b> @(dep.Type)<br/><b>Name:</b> @dep.Name<br/><b>Schema:</b> @dep.Schema.ToLower()" data-bs-placement="bottom">
-                                                <div class="card-body py-3 px-4 d-flex align-items-center gap-3">
-                                                    <div class="@iconClass fw-bold fs-4 flex-shrink-0">
-                                                        @if (isProc || isFunc)
-                                                        {
-                                                            @("{}")
-                                                        }
-                                                        else
-                                                        {
-                                                            <i class="bi bi-layout-text-window"></i>
-                                                        }
+                                                <div class="card-body py-3 px-4 d-flex align-items-center justify-content-between gap-3">
+                                                    <div class="d-flex align-items-center gap-3 overflow-hidden" style="min-width: 0;">
+                                                        <div class="@iconClass fw-bold fs-4 flex-shrink-0">
+                                                            @if (isTrigger)
+                                                            {
+                                                                <i class="bi bi-lightning-charge-fill"></i>
+                                                            }
+                                                            else if (isProc || isFunc)
+                                                            {
+                                                                @("{}")
+                                                            }
+                                                            else
+                                                            {
+                                                                <i class="bi bi-layout-text-window"></i>
+                                                            }
+                                                        </div>
+                                                        <div class="overflow-hidden" style="min-width: 0;">
+                                                            <div class="fw-bold text-light mb-1 text-truncate" style="font-size: 1.1rem;">@dep.Name</div>
+                                                            <div class="text-muted fw-bold text-truncate" style="font-size: 0.7rem; letter-spacing: 0.5px;">SCHEMA: <span class="text-lowercase">@dep.Schema</span></div>
+                                                        </div>
                                                     </div>
-                                                    <div class="overflow-hidden" style="min-width: 0;">
-                                                        <div class="fw-bold text-light mb-1 text-truncate" style="font-size: 1.1rem;">@dep.Name</div>
-                                                        <div class="text-muted fw-bold text-truncate" style="font-size: 0.7rem; letter-spacing: 0.5px;">SCHEMA: <span class="text-lowercase">@dep.Schema</span></div>
-                                                    </div>
+                                                    @if (isTrigger)
+                                                    {
+                                                        <span class="badge bg-danger bg-opacity-25 text-danger border border-danger flex-shrink-0" style="font-size: 0.65rem;">TRIGGER</span>
+                                                    }
                                                 </div>
                                             </a>
                                         </div>
@@ -891,13 +1062,34 @@
     private bool RelationshipSearchMatchWholeWord = false;
     private bool RelationshipSearchExactMatch = false;
 
+    private bool IsIndexesLoading = false;
+    private string IndexSearchTerm = string.Empty;
+    private bool IndexSearchCaseSensitive = false;
+    private bool IndexSearchMatchWholeWord = false;
+    private bool IndexSearchExactMatch = false;
+    private string? CopiedIndexName;
+
     private string UsedBySearchTerm = string.Empty;
     private bool UsedBySearchCaseSensitive = false;
     private bool UsedByShowSPs = true;
     private bool UsedByShowViews = true;
     private bool UsedByShowFunctions = true;
+    private bool UsedByShowTriggers = true;
     private bool UsedBySearchMatchWholeWord = false;
     private bool UsedBySearchExactMatch = false;
+
+    private IEnumerable<TableIndexInfo> FilteredIndexes
+    {
+        get
+        {
+            if (Table == null) return Array.Empty<TableIndexInfo>();
+            if (string.IsNullOrWhiteSpace(IndexSearchTerm)) return Table.Indexes;
+
+            return Table.Indexes.Where(idx =>
+                SchemaObjectSearchHelper.Matches(idx.Name, null, IndexSearchTerm, IndexSearchCaseSensitive, IndexSearchMatchWholeWord, IndexSearchExactMatch) ||
+                idx.Columns.Any(c => SchemaObjectSearchHelper.Matches(c.Name, null, IndexSearchTerm, IndexSearchCaseSensitive, IndexSearchMatchWholeWord, IndexSearchExactMatch)));
+        }
+    }
 
     private IEnumerable<Relationship> FilteredOutgoingKeys
     {
@@ -949,23 +1141,12 @@
             var spsAndFuncs = Table.ReferencedBySPs;
             if (UsedByShowSPs) allUsedBy = allUsedBy.Concat(spsAndFuncs.Where(d => d.Type.Contains("Procedure", StringComparison.OrdinalIgnoreCase)));
             if (UsedByShowFunctions) allUsedBy = allUsedBy.Concat(spsAndFuncs.Where(d => d.Type.Contains("Function", StringComparison.OrdinalIgnoreCase)));
+            if (UsedByShowTriggers) allUsedBy = allUsedBy.Concat(Table.ReferencedByTriggers);
             
             if (string.IsNullOrWhiteSpace(UsedBySearchTerm)) return allUsedBy;
-            
-            var searchStr = UsedBySearchCaseSensitive ? UsedBySearchTerm : UsedBySearchTerm.ToLowerInvariant();
-            
-            return allUsedBy.Where(d => 
-            {
-                var nameVal = UsedBySearchCaseSensitive ? d.Name : d.Name.ToLowerInvariant();
-                var schemaVal = UsedBySearchCaseSensitive ? d.Schema : d.Schema.ToLowerInvariant();
-                
-                if (UsedBySearchExactMatch) 
-                    return nameVal == searchStr || schemaVal == searchStr;
-                if (UsedBySearchMatchWholeWord) 
-                    return nameVal.Split('_', '-', '.').Contains(searchStr) || schemaVal.Split('_', '-', '.').Contains(searchStr);
-                    
-                return nameVal.Contains(searchStr) || schemaVal.Contains(searchStr);
-            });
+
+            return allUsedBy.Where(d =>
+                SchemaObjectSearchHelper.Matches(d.Name, d.Schema, UsedBySearchTerm, UsedBySearchCaseSensitive, UsedBySearchMatchWholeWord, UsedBySearchExactMatch));
         }
     }
 
@@ -1010,6 +1191,8 @@
         UpdateColumnSearchTerm = string.Empty;
         RelationshipSearchTerm = string.Empty;
         UsedBySearchTerm = string.Empty;
+        IndexSearchTerm = string.Empty;
+        CopiedIndexName = null;
 
         if (_schemaTabCache.TryGetValue(decoded, out var savedTab))
             ActiveTab = savedTab;
@@ -1019,6 +1202,10 @@
         if (ActiveTab == "Definition" && Table != null && !Table.IsDefinitionLoaded)
         {
             await SchemaService.LoadDefinitionAsync(Table.FullName);
+        }
+        else if (ActiveTab == "Indexes" && Table != null && !Table.AreIndexesLoaded)
+        {
+            await SchemaService.LoadTableIndexesAsync(Table.FullName);
         }
 
         if (_schemaLastClickedCache.TryGetValue(decoded, out _glowTarget))
@@ -1066,10 +1253,86 @@
             await SchemaService.LoadDefinitionAsync(Table.FullName);
             IsDefinitionLoading = false;
         }
+        else if (tab == "Indexes" && Table != null && !Table.AreIndexesLoaded && !IsIndexesLoading)
+        {
+            IsIndexesLoading = true;
+            await SchemaService.LoadTableIndexesAsync(Table.FullName);
+            IsIndexesLoading = false;
+        }
         if (tab == "Definition" && _definitionEditor != null && Table?.Definition != null)
         {
             await _definitionEditor.SetValue(Table.Definition);
         }
+    }
+
+    private async Task CopyIndexScript(string indexName, string ddl)
+    {
+        if (string.IsNullOrEmpty(ddl)) return;
+        await JS.InvokeVoidAsync("navigator.clipboard.writeText", ddl);
+        CopiedIndexName = indexName;
+        StateHasChanged();
+        await Task.Delay(1500);
+        if (CopiedIndexName == indexName)
+        {
+            CopiedIndexName = null;
+        }
+    }
+
+    private static string BuildCreateIndexScript(TableInfo table, TableIndexInfo idx)
+    {
+        var keyCols = string.Join(", ", idx.KeyColumns.Select(c => $"[{c.Name}]{(c.IsDescending ? " DESC" : " ASC")}"));
+        var incCols = string.Join(", ", idx.IncludedColumns.Select(c => $"[{c.Name}]"));
+        var tableRef = $"[{table.Schema}].[{table.Name}]";
+        var sb = new System.Text.StringBuilder();
+
+        if (idx.IsDisabled)
+        {
+            sb.AppendLine("-- NOTE: This index is currently DISABLED.");
+        }
+
+        if (idx.IsPrimaryKey)
+        {
+            sb.Append($"ALTER TABLE {tableRef} ADD CONSTRAINT [{idx.Name}] PRIMARY KEY {idx.TypeDesc} ({keyCols})");
+        }
+        else if (idx.IsUniqueConstraint)
+        {
+            sb.Append($"ALTER TABLE {tableRef} ADD CONSTRAINT [{idx.Name}] UNIQUE {idx.TypeDesc} ({keyCols})");
+        }
+        else
+        {
+            var uniqueStr = idx.IsUnique ? "UNIQUE " : "";
+            if (idx.KeyColumns.Count > 0)
+            {
+                sb.Append($"CREATE {uniqueStr}{idx.TypeDesc} INDEX [{idx.Name}] ON {tableRef} ({keyCols})");
+            }
+            else
+            {
+                sb.Append($"CREATE {uniqueStr}{idx.TypeDesc} INDEX [{idx.Name}] ON {tableRef}");
+            }
+
+            if (idx.IncludedColumns.Count > 0)
+            {
+                sb.Append($" INCLUDE ({incCols})");
+            }
+
+            if (idx.HasFilter && !string.IsNullOrEmpty(idx.FilterDefinition))
+            {
+                sb.Append($" WHERE {idx.FilterDefinition}");
+            }
+        }
+
+        if (idx.FillFactor > 0)
+        {
+            sb.Append($" WITH (FILLFACTOR = {idx.FillFactor})");
+        }
+
+        sb.Append(';');
+        if (idx.IsDisabled)
+        {
+            sb.AppendLine();
+            sb.Append($"-- ALTER INDEX [{idx.Name}] ON {tableRef} REBUILD;");
+        }
+        return sb.ToString();
     }
 
     private async Task ToggleExpandDefinition()
@@ -1266,6 +1529,19 @@
     {
         var currentRoute = Navigation.ToBaseRelativePath(Navigation.Uri);
         var baseLink = $"/function/{Uri.EscapeDataString(funcFullName)}";
+
+        if (string.IsNullOrWhiteSpace(currentRoute))
+        {
+            return baseLink;
+        }
+
+        return $"{baseLink}?returnUrl={Uri.EscapeDataString(currentRoute)}";
+    }
+
+    private string BuildTriggerLink(string triggerFullName)
+    {
+        var currentRoute = Navigation.ToBaseRelativePath(Navigation.Uri);
+        var baseLink = $"/trigger/{Uri.EscapeDataString(triggerFullName)}";
 
         if (string.IsNullOrWhiteSpace(currentRoute))
         {

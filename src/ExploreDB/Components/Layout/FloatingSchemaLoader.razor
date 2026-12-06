@@ -35,6 +35,18 @@
                         <span class="small @(SchemaService.IsLoadingTypes ? "text-info" : "text-success") fw-bold">Types</span>
                         @if (SchemaService.IsLoadingTypes) { <div class="spinner-border spinner-border-sm text-info" role="status"></div> } else { <i class="bi bi-check-circle-fill text-success"></i> }
                     </div>
+                    <div class="d-flex justify-content-between align-items-center">
+                        <span class="small @(SchemaService.IsLoadingTriggers ? "text-info" : "text-success") fw-bold">Triggers</span>
+                        @if (SchemaService.IsLoadingTriggers) { <div class="spinner-border spinner-border-sm text-info" role="status"></div> } else { <i class="bi bi-check-circle-fill text-success"></i> }
+                    </div>
+                    <div class="d-flex justify-content-between align-items-center">
+                        <span class="small @(SchemaService.IsLoadingSynonyms ? "text-info" : "text-success") fw-bold">Synonyms</span>
+                        @if (SchemaService.IsLoadingSynonyms) { <div class="spinner-border spinner-border-sm text-info" role="status"></div> } else { <i class="bi bi-check-circle-fill text-success"></i> }
+                    </div>
+                    <div class="d-flex justify-content-between align-items-center">
+                        <span class="small @(SchemaService.IsLoadingSequences ? "text-info" : "text-success") fw-bold">Sequences</span>
+                        @if (SchemaService.IsLoadingSequences) { <div class="spinner-border spinner-border-sm text-info" role="status"></div> } else { <i class="bi bi-check-circle-fill text-success"></i> }
+                    </div>
                 </div>
             </div>
         }
@@ -169,7 +181,10 @@
                                       SchemaService.IsLoadingViews || 
                                       SchemaService.IsLoadingFunctions || 
                                       SchemaService.IsLoadingStoredProcedures || 
-                                      SchemaService.IsLoadingTypes;
+                                      SchemaService.IsLoadingTypes ||
+                                      SchemaService.IsLoadingTriggers ||
+                                      SchemaService.IsLoadingSynonyms ||
+                                      SchemaService.IsLoadingSequences;
 
     protected override void OnInitialized()
     {
@@ -178,6 +193,9 @@
         SchemaService.OnFunctionsLoaded += HandleLoadUpdate;
         SchemaService.OnStoredProceduresLoaded += HandleLoadUpdate;
         SchemaService.OnTypesLoaded += HandleLoadUpdate;
+        SchemaService.OnTriggersLoaded += HandleLoadUpdate;
+        SchemaService.OnSynonymsLoaded += HandleLoadUpdate;
+        SchemaService.OnSequencesLoaded += HandleLoadUpdate;
         
         // Initial check in case it's already loading
         if (IsAnythingLoading)
@@ -245,5 +263,8 @@
         SchemaService.OnFunctionsLoaded -= HandleLoadUpdate;
         SchemaService.OnStoredProceduresLoaded -= HandleLoadUpdate;
         SchemaService.OnTypesLoaded -= HandleLoadUpdate;
+        SchemaService.OnTriggersLoaded -= HandleLoadUpdate;
+        SchemaService.OnSynonymsLoaded -= HandleLoadUpdate;
+        SchemaService.OnSequencesLoaded -= HandleLoadUpdate;
     }
 }

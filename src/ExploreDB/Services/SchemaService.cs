@@ -25,10 +25,39 @@ public class TableInfo
     public string? Definition { get; set; }
     public bool IsDefinitionLoaded { get; set; } = false;
     public List<Dependency> ReferencedBySPs { get; set; } = new();
+    public List<Dependency> ReferencedByTriggers { get; set; } = new();
 
     public bool AreDependenciesLoaded { get; set; } = false;
 
+    public List<TableIndexInfo> Indexes { get; set; } = new();
+    public bool AreIndexesLoaded { get; set; } = false;
+
     public override string ToString() => FullName;
+}
+
+public class TableIndexColumnInfo
+{
+    public string Name { get; set; } = string.Empty;
+    public int KeyOrdinal { get; set; }
+    public bool IsDescending { get; set; }
+    public bool IsIncluded { get; set; }
+}
+
+public class TableIndexInfo
+{
+    public string Name { get; set; } = string.Empty;
+    public string TypeDesc { get; set; } = string.Empty;
+    public bool IsUnique { get; set; }
+    public bool IsPrimaryKey { get; set; }
+    public bool IsUniqueConstraint { get; set; }
+    public bool IsDisabled { get; set; }
+    public bool HasFilter { get; set; }
+    public string? FilterDefinition { get; set; }
+    public int FillFactor { get; set; }
+    public List<TableIndexColumnInfo> Columns { get; set; } = new();
+
+    public List<TableIndexColumnInfo> KeyColumns => Columns.Where(c => !c.IsIncluded).OrderBy(c => c.KeyOrdinal).ToList();
+    public List<TableIndexColumnInfo> IncludedColumns => Columns.Where(c => c.IsIncluded).OrderBy(c => c.KeyOrdinal).ToList();
 }
 
 public class ColumnInfo
@@ -71,8 +100,8 @@ public class Dependency
 {
     public string Schema { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
-    public string FullName => $"[{Schema}].[{Name}]";
-    public string Type { get; set; } = "Unknown"; // 'Table', 'View'
+    public string FullName => string.IsNullOrEmpty(Schema) ? $"[{Name}]" : $"[{Schema}].[{Name}]";
+    public string Type { get; set; } = "Unknown"; // 'Table', 'View', 'Procedure', 'Function', 'Trigger', 'Sequence', etc.
     
     public override string ToString() => FullName;
 }
@@ -205,6 +234,194 @@ public class TypeInfo
     public override string ToString() => FullName;
 }
 
+public class TriggerInfo
+{
+    public int ObjectId { get; set; }
+    public string Schema { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public string FullName => string.IsNullOrEmpty(Schema) ? $"[{Name}]" : $"[{Schema}].[{Name}]";
+    public string ParentClass { get; set; } = "DML"; // 'DML' or 'DDL'
+    public string ParentType { get; set; } = "Table"; // 'Table', 'View', 'Database'
+    public string? ParentSchema { get; set; }
+    public string? ParentName { get; set; }
+    public string? ParentFullName => string.IsNullOrEmpty(ParentName)
+        ? null
+        : (string.IsNullOrEmpty(ParentSchema) ? $"[{ParentName}]" : $"[{ParentSchema}].[{ParentName}]");
+    public bool IsInsteadOf { get; set; }
+    public bool IsDisabled { get; set; }
+    public List<string> Events { get; set; } = new();
+    public DateTime? CreatedDate { get; set; }
+    public DateTime? ModifiedDate { get; set; }
+    public List<Dependency> Dependencies { get; set; } = new();
+    public bool AreDependenciesLoaded { get; set; } = false;
+    public string? Definition { get; set; }
+    public bool IsDefinitionLoaded { get; set; } = false;
+
+    public string TimingLabel => ParentClass == "DDL" ? "DDL" : (IsInsteadOf ? "INSTEAD OF" : "AFTER");
+
+    public override string ToString() => FullName;
+}
+
+public class SynonymInfo
+{
+    public string Schema { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public string FullName => $"[{Schema}].[{Name}]";
+    public string BaseObjectName { get; set; } = string.Empty;
+    public DateTime? CreatedDate { get; set; }
+    public DateTime? ModifiedDate { get; set; }
+
+    public string? TargetServer { get; private set; }
+    public string? TargetDatabase { get; private set; }
+    public string? TargetSchema { get; private set; }
+    public string? TargetObject { get; private set; }
+    public bool IsCrossDatabase => !string.IsNullOrEmpty(TargetServer) || !string.IsNullOrEmpty(TargetDatabase);
+    public string Definition => $"CREATE SYNONYM [{Schema}].[{Name}] FOR {BaseObjectName};";
+
+    public void ParseBaseObjectName()
+    {
+        TargetServer = null;
+        TargetDatabase = null;
+        TargetSchema = null;
+        TargetObject = null;
+
+        if (string.IsNullOrWhiteSpace(BaseObjectName)) return;
+
+        var parts = SplitSqlMultipartName(BaseObjectName);
+        if (parts.Count == 1)
+        {
+            TargetObject = NullIfEmpty(parts[0]);
+        }
+        else if (parts.Count == 2)
+        {
+            TargetSchema = NullIfEmpty(parts[0]);
+            TargetObject = NullIfEmpty(parts[1]);
+        }
+        else if (parts.Count == 3)
+        {
+            TargetDatabase = NullIfEmpty(parts[0]);
+            TargetSchema = NullIfEmpty(parts[1]);
+            TargetObject = NullIfEmpty(parts[2]);
+        }
+        else if (parts.Count >= 4)
+        {
+            TargetServer = NullIfEmpty(parts[0]);
+            TargetDatabase = NullIfEmpty(parts[1]);
+            TargetSchema = NullIfEmpty(parts[2]);
+            TargetObject = NullIfEmpty(parts[3]);
+        }
+    }
+
+    private static string? NullIfEmpty(string? s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
+
+    private static List<string> SplitSqlMultipartName(string input)
+    {
+        var result = new List<string>();
+        var current = new StringBuilder();
+        bool inBrackets = false;
+
+        for (int i = 0; i < input.Length; i++)
+        {
+            char c = input[i];
+            if (inBrackets)
+            {
+                if (c == ']')
+                {
+                    if (i + 1 < input.Length && input[i + 1] == ']')
+                    {
+                        current.Append(']');
+                        i++;
+                    }
+                    else
+                    {
+                        inBrackets = false;
+                    }
+                }
+                else
+                {
+                    current.Append(c);
+                }
+            }
+            else
+            {
+                if (c == '[')
+                {
+                    inBrackets = true;
+                }
+                else if (c == '.')
+                {
+                    result.Add(current.ToString().Trim());
+                    current.Clear();
+                }
+                else
+                {
+                    current.Append(c);
+                }
+            }
+        }
+        result.Add(current.ToString().Trim());
+        return result;
+    }
+
+    public override string ToString() => FullName;
+}
+
+public class SequenceInfo
+{
+    public string Schema { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public string FullName => $"[{Schema}].[{Name}]";
+    public string DataType { get; set; } = string.Empty;
+    public byte Precision { get; set; }
+    public byte Scale { get; set; }
+    public string StartValue { get; set; } = string.Empty;
+    public string Increment { get; set; } = string.Empty;
+    public string MinimumValue { get; set; } = string.Empty;
+    public string MaximumValue { get; set; } = string.Empty;
+    public string CurrentValue { get; set; } = string.Empty;
+    public bool IsCycling { get; set; }
+    public bool IsCached { get; set; }
+    public string? CacheSize { get; set; }
+    public bool IsExhausted { get; set; }
+    public DateTime? CreatedDate { get; set; }
+    public DateTime? ModifiedDate { get; set; }
+
+    public List<Dependency> UsedBy { get; set; } = new();
+    public bool AreDependenciesLoaded { get; set; } = false;
+
+    public string DisplayDataType =>
+        DataType.Equals("decimal", StringComparison.OrdinalIgnoreCase) ||
+        DataType.Equals("numeric", StringComparison.OrdinalIgnoreCase)
+            ? $"{DataType.ToUpperInvariant()}({Precision},{Scale})"
+            : DataType.ToUpperInvariant();
+
+    public string Definition => BuildCreateScript();
+
+    private string BuildCreateScript()
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine($"CREATE SEQUENCE [{Schema}].[{Name}]");
+        if (!string.IsNullOrEmpty(DataType))
+            sb.AppendLine($"    AS {DisplayDataType}");
+        if (!string.IsNullOrEmpty(StartValue))
+            sb.AppendLine($"    START WITH {StartValue}");
+        if (!string.IsNullOrEmpty(Increment))
+            sb.AppendLine($"    INCREMENT BY {Increment}");
+        if (!string.IsNullOrEmpty(MinimumValue))
+            sb.AppendLine($"    MINVALUE {MinimumValue}");
+        if (!string.IsNullOrEmpty(MaximumValue))
+            sb.AppendLine($"    MAXVALUE {MaximumValue}");
+        sb.AppendLine(IsCycling ? "    CYCLE" : "    NO CYCLE");
+        if (IsCached)
+            sb.Append(!string.IsNullOrEmpty(CacheSize) ? $"    CACHE {CacheSize};" : "    CACHE;");
+        else
+            sb.Append("    NO CACHE;");
+        return sb.ToString();
+    }
+
+    public override string ToString() => FullName;
+}
+
 public sealed record SchemaHoverColumn(string Name, string DataType);
 
 public sealed record SchemaHoverInfo(
@@ -222,6 +439,9 @@ public class SchemaCacheEntry
     public List<SpInfo> StoredProcedures { get; set; } = new();
     public List<FunctionInfo> Functions { get; set; } = new();
     public List<TypeInfo> Types { get; set; } = new();
+    public List<TriggerInfo> Triggers { get; set; } = new();
+    public List<SynonymInfo> Synonyms { get; set; } = new();
+    public List<SequenceInfo> Sequences { get; set; } = new();
     public DateTime LastAccessed { get; set; } = DateTime.Now;
     public DateTime LastFetched { get; set; } = DateTime.Now;
 }
@@ -234,18 +454,27 @@ public class SchemaService
     public List<SpInfo> StoredProcedures { get; private set; } = new();
     public List<FunctionInfo> Functions { get; private set; } = new();
     public List<TypeInfo> Types { get; private set; } = new();
+    public List<TriggerInfo> Triggers { get; private set; } = new();
+    public List<SynonymInfo> Synonyms { get; private set; } = new();
+    public List<SequenceInfo> Sequences { get; private set; } = new();
     
     public bool IsLoadingTables { get; private set; } = false;
     public bool IsLoadingViews { get; private set; } = false;
     public bool IsLoadingFunctions { get; private set; } = false;
     public bool IsLoadingStoredProcedures { get; private set; } = false;
     public bool IsLoadingTypes { get; private set; } = false;
+    public bool IsLoadingTriggers { get; private set; } = false;
+    public bool IsLoadingSynonyms { get; private set; } = false;
+    public bool IsLoadingSequences { get; private set; } = false;
     
     public event Action? OnTablesLoaded;
     public event Action? OnViewsLoaded;
     public event Action? OnFunctionsLoaded;
     public event Action? OnStoredProceduresLoaded;
     public event Action? OnTypesLoaded;
+    public event Action? OnTriggersLoaded;
+    public event Action? OnSynonymsLoaded;
+    public event Action? OnSequencesLoaded;
     public event Action<string>? OnError;
 
     public bool AreTablesLoaded { get; private set; } = false;
@@ -253,6 +482,9 @@ public class SchemaService
     public bool AreFunctionsLoaded { get; private set; } = false;
     public bool AreStoredProceduresLoaded { get; private set; } = false;
     public bool AreTypesLoaded { get; private set; } = false;
+    public bool AreTriggersLoaded { get; private set; } = false;
+    public bool AreSynonymsLoaded { get; private set; } = false;
+    public bool AreSequencesLoaded { get; private set; } = false;
 
     public string ActiveDatabase
     {
@@ -370,13 +602,16 @@ public class SchemaService
         if (string.IsNullOrEmpty(_connectionService.ConnectionString))
         {
             _activeLoadedCacheKey = null;
-            Tables = new(); Views = new(); Functions = new(); StoredProcedures = new(); Types = new();
-            AreTablesLoaded = false; AreViewsLoaded = false; AreFunctionsLoaded = false; AreStoredProceduresLoaded = false; AreTypesLoaded = false;
+            Tables = new(); Views = new(); Functions = new(); StoredProcedures = new(); Types = new(); Triggers = new(); Synonyms = new(); Sequences = new();
+            AreTablesLoaded = false; AreViewsLoaded = false; AreFunctionsLoaded = false; AreStoredProceduresLoaded = false; AreTypesLoaded = false; AreTriggersLoaded = false; AreSynonymsLoaded = false; AreSequencesLoaded = false;
             OnTablesLoaded?.Invoke();
             OnViewsLoaded?.Invoke();
             OnFunctionsLoaded?.Invoke();
             OnStoredProceduresLoaded?.Invoke();
             OnTypesLoaded?.Invoke();
+            OnTriggersLoaded?.Invoke();
+            OnSynonymsLoaded?.Invoke();
+            OnSequencesLoaded?.Invoke();
             return Task.CompletedTask;
         }
         
@@ -385,13 +620,16 @@ public class SchemaService
         if (string.IsNullOrEmpty(builder.InitialCatalog))
         {
             _activeLoadedCacheKey = null;
-            Tables = new(); Views = new(); Functions = new(); StoredProcedures = new(); Types = new();
-            AreTablesLoaded = false; AreViewsLoaded = false; AreFunctionsLoaded = false; AreStoredProceduresLoaded = false; AreTypesLoaded = false;
+            Tables = new(); Views = new(); Functions = new(); StoredProcedures = new(); Types = new(); Triggers = new(); Synonyms = new(); Sequences = new();
+            AreTablesLoaded = false; AreViewsLoaded = false; AreFunctionsLoaded = false; AreStoredProceduresLoaded = false; AreTypesLoaded = false; AreTriggersLoaded = false; AreSynonymsLoaded = false; AreSequencesLoaded = false;
             OnTablesLoaded?.Invoke();
             OnViewsLoaded?.Invoke();
             OnFunctionsLoaded?.Invoke();
             OnStoredProceduresLoaded?.Invoke();
             OnTypesLoaded?.Invoke();
+            OnTriggersLoaded?.Invoke();
+            OnSynonymsLoaded?.Invoke();
+            OnSequencesLoaded?.Invoke();
             return Task.CompletedTask;
         }
 
@@ -400,7 +638,7 @@ public class SchemaService
 
         // Already loaded and unexpired for this exact connection string (e.g. window focus regain): no-op
         if (!forceRefresh &&
-            AreTablesLoaded && AreViewsLoaded && AreFunctionsLoaded && AreStoredProceduresLoaded && AreTypesLoaded &&
+            AreTablesLoaded && AreViewsLoaded && AreFunctionsLoaded && AreStoredProceduresLoaded && AreTypesLoaded && AreTriggersLoaded && AreSynonymsLoaded && AreSequencesLoaded &&
             string.Equals(_activeLoadedCacheKey, cacheKey, StringComparison.OrdinalIgnoreCase) &&
             (DateTime.Now - _activeLoadedAt).TotalHours < expirationHours)
         {
@@ -423,12 +661,18 @@ public class SchemaService
                 Functions = cacheEntry.Functions;
                 StoredProcedures = cacheEntry.StoredProcedures;
                 Types = cacheEntry.Types;
+                Triggers = cacheEntry.Triggers;
+                Synonyms = cacheEntry.Synonyms;
+                Sequences = cacheEntry.Sequences;
 
                 AreTablesLoaded = true;
                 AreViewsLoaded = true;
                 AreFunctionsLoaded = true;
                 AreStoredProceduresLoaded = true;
                 AreTypesLoaded = true;
+                AreTriggersLoaded = true;
+                AreSynonymsLoaded = true;
+                AreSequencesLoaded = true;
                 _activeLoadedCacheKey = cacheKey;
                 _activeLoadedAt = cacheEntry.LastFetched;
 
@@ -437,6 +681,9 @@ public class SchemaService
                 OnFunctionsLoaded?.Invoke();
                 OnStoredProceduresLoaded?.Invoke();
                 OnTypesLoaded?.Invoke();
+                OnTriggersLoaded?.Invoke();
+                OnSynonymsLoaded?.Invoke();
+                OnSequencesLoaded?.Invoke();
                 return Task.CompletedTask;
             }
         }
@@ -447,6 +694,9 @@ public class SchemaService
         AreFunctionsLoaded = false;
         AreStoredProceduresLoaded = false;
         AreTypesLoaded = false;
+        AreTriggersLoaded = false;
+        AreSynonymsLoaded = false;
+        AreSequencesLoaded = false;
 
         _logger.LogInformation("Kicking off Parallel Eager Schema Load Tasks...");
         
@@ -462,10 +712,13 @@ public class SchemaService
             LoadViewsAsync(),
             LoadFunctionsAsync(),
             LoadStoredProceduresAsync(),
-            LoadTypesAsync()
+            LoadTypesAsync(),
+            LoadTriggersAsync(),
+            LoadSynonymsAsync(),
+            LoadSequencesAsync()
         );
 
-        if (AreTablesLoaded && AreViewsLoaded && AreFunctionsLoaded && AreStoredProceduresLoaded && AreTypesLoaded)
+        if (AreTablesLoaded && AreViewsLoaded && AreFunctionsLoaded && AreStoredProceduresLoaded && AreTypesLoaded && AreTriggersLoaded && AreSynonymsLoaded && AreSequencesLoaded)
         {
             var now = DateTime.Now;
             var newEntry = new SchemaCacheEntry
@@ -476,6 +729,9 @@ public class SchemaService
                 Functions = Functions,
                 StoredProcedures = StoredProcedures,
                 Types = Types,
+                Triggers = Triggers,
+                Synonyms = Synonyms,
+                Sequences = Sequences,
                 LastAccessed = now,
                 LastFetched = now
             };
@@ -1230,6 +1486,489 @@ public class SchemaService
         }
     }
 
+    public async Task LoadTriggersAsync()
+    {
+        if (AreTriggersLoaded || !IsDatabaseConnected) return;
+
+        IsLoadingTriggers = true;
+        Triggers = new List<TriggerInfo>();
+        OnTriggersLoaded?.Invoke();
+
+        try
+        {
+            using var conn = new SqlConnection(_connectionService.ConnectionString);
+            await conn.OpenAsync();
+
+            var batchSql = @"
+                SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
+
+                SELECT
+                    tr.object_id AS ObjectId,
+                    CASE WHEN tr.parent_class = 1 THEN ISNULL(ps.name, '') ELSE '' END AS SchemaName,
+                    tr.name AS TriggerName,
+                    CASE WHEN tr.parent_class = 0 THEN 'DDL' ELSE 'DML' END AS ParentClass,
+                    CASE
+                        WHEN tr.parent_class = 0 THEN 'Database'
+                        WHEN po.type = 'V' THEN 'View'
+                        ELSE 'Table'
+                    END AS ParentType,
+                    ps.name AS ParentSchema,
+                    po.name AS ParentName,
+                    tr.is_instead_of_trigger AS IsInsteadOf,
+                    tr.is_disabled AS IsDisabled,
+                    tr.create_date AS CreatedDate,
+                    tr.modify_date AS ModifiedDate
+                FROM sys.triggers tr
+                LEFT JOIN sys.objects po ON tr.parent_class = 1 AND tr.parent_id = po.object_id
+                LEFT JOIN sys.schemas ps ON po.schema_id = ps.schema_id
+                WHERE tr.is_ms_shipped = 0
+                ORDER BY SchemaName, tr.name;
+
+                SELECT
+                    te.object_id AS ObjectId,
+                    te.type_desc AS EventType
+                FROM sys.trigger_events te
+                JOIN sys.triggers tr ON te.object_id = tr.object_id
+                WHERE tr.is_ms_shipped = 0
+                ORDER BY te.object_id, te.type;
+            ";
+
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = batchSql;
+            cmd.CommandTimeout = 600;
+
+            using var reader = await cmd.ExecuteReaderAsync();
+
+            var newTriggers = new List<TriggerInfo>();
+            var triggerById = new Dictionary<int, TriggerInfo>();
+            while (await reader.ReadAsync())
+            {
+                int objId = reader.GetInt32(0);
+                var tr = new TriggerInfo
+                {
+                    ObjectId = objId,
+                    Schema = await reader.IsDBNullAsync(1) ? string.Empty : reader.GetString(1),
+                    Name = reader.GetString(2),
+                    ParentClass = reader.GetString(3),
+                    ParentType = reader.GetString(4),
+                    ParentSchema = await reader.IsDBNullAsync(5) ? null : reader.GetString(5),
+                    ParentName = await reader.IsDBNullAsync(6) ? null : reader.GetString(6),
+                    IsInsteadOf = reader.GetBoolean(7),
+                    IsDisabled = reader.GetBoolean(8),
+                    CreatedDate = await reader.IsDBNullAsync(9) ? null : reader.GetDateTime(9),
+                    ModifiedDate = await reader.IsDBNullAsync(10) ? null : reader.GetDateTime(10)
+                };
+                newTriggers.Add(tr);
+                triggerById[objId] = tr;
+            }
+
+            if (await reader.NextResultAsync())
+            {
+                while (await reader.ReadAsync())
+                {
+                    int objId = reader.GetInt32(0);
+                    string eventType = reader.GetString(1);
+                    if (triggerById.TryGetValue(objId, out var tr) && !tr.Events.Contains(eventType, StringComparer.OrdinalIgnoreCase))
+                    {
+                        tr.Events.Add(eventType);
+                    }
+                }
+            }
+
+            Triggers = newTriggers;
+            AreTriggersLoaded = true;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error loading Triggers");
+            OnError?.Invoke($"Error loading triggers: {ex.Message}");
+        }
+        finally
+        {
+            IsLoadingTriggers = false;
+            OnTriggersLoaded?.Invoke();
+        }
+    }
+
+    public async Task LoadTriggerDependenciesAsync(string fullName)
+    {
+        var trigger = Triggers.FirstOrDefault(t => t.FullName.Equals(fullName, StringComparison.OrdinalIgnoreCase));
+        if (trigger == null || trigger.AreDependenciesLoaded || string.IsNullOrEmpty(_connectionService.ConnectionString)) return;
+
+        try
+        {
+            using var conn = new SqlConnection(_connectionService.ConnectionString);
+            var sql = @"
+                SELECT DISTINCT
+                    ISNULL(d.referenced_schema_name, s.name) AS TargetSchema,
+                    d.referenced_entity_name AS TargetName,
+                    ro.type AS TargetType
+                FROM sys.sql_expression_dependencies d
+                LEFT JOIN sys.objects ro ON d.referenced_id = ro.object_id
+                LEFT JOIN sys.schemas s ON ro.schema_id = s.schema_id
+                WHERE d.referencing_id = @ObjectId
+                  AND d.referenced_entity_name IS NOT NULL
+                OPTION (RECOMPILE);
+            ";
+
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = sql;
+            cmd.Parameters.AddWithValue("@ObjectId", trigger.ObjectId);
+            cmd.CommandTimeout = 300;
+
+            await conn.OpenAsync();
+            using var reader = await cmd.ExecuteReaderAsync();
+
+            var deps = new List<Dependency>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            while (await reader.ReadAsync())
+            {
+                var tSchema = await reader.IsDBNullAsync(0) ? string.Empty : reader.GetString(0);
+                var tName = await reader.IsDBNullAsync(1) ? string.Empty : reader.GetString(1);
+                var tType = await reader.IsDBNullAsync(2) ? null : reader.GetString(2)?.Trim();
+                if (string.IsNullOrEmpty(tName)) continue;
+
+                string depType = tType switch
+                {
+                    "U" => "Table",
+                    "V" => "View",
+                    "P" or "PC" => "Procedure",
+                    "FN" or "IF" or "TF" or "FS" or "FT" => "Function",
+                    "SN" => "Synonym",
+                    "SO" => "Sequence",
+                    _ => "Object"
+                };
+
+                var dep = new Dependency { Schema = tSchema, Name = tName, Type = depType };
+                if (seen.Add($"{depType}:{dep.FullName}"))
+                {
+                    deps.Add(dep);
+                }
+            }
+
+            trigger.Dependencies = deps;
+            trigger.AreDependenciesLoaded = true;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error fetching dependencies for trigger {FullName}", fullName);
+            OnError?.Invoke($"Error fetching dependencies for trigger {fullName}: {ex.Message}");
+        }
+    }
+
+    public async Task LoadSynonymsAsync()
+    {
+        if (AreSynonymsLoaded || !IsDatabaseConnected) return;
+
+        IsLoadingSynonyms = true;
+        Synonyms = new List<SynonymInfo>();
+        OnSynonymsLoaded?.Invoke();
+
+        try
+        {
+            using var conn = new SqlConnection(_connectionService.ConnectionString);
+            await conn.OpenAsync();
+
+            var sql = @"
+                SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
+
+                SELECT
+                    s.name AS SchemaName,
+                    syn.name AS SynonymName,
+                    syn.base_object_name AS BaseObjectName,
+                    syn.create_date AS CreatedDate,
+                    syn.modify_date AS ModifiedDate
+                FROM sys.synonyms syn
+                JOIN sys.schemas s ON syn.schema_id = s.schema_id
+                WHERE syn.is_ms_shipped = 0
+                ORDER BY s.name, syn.name;
+            ";
+
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = sql;
+            cmd.CommandTimeout = 600;
+
+            using var reader = await cmd.ExecuteReaderAsync();
+            var newSynonyms = new List<SynonymInfo>();
+            while (await reader.ReadAsync())
+            {
+                var syn = new SynonymInfo
+                {
+                    Schema = reader.GetString(0),
+                    Name = reader.GetString(1),
+                    BaseObjectName = await reader.IsDBNullAsync(2) ? string.Empty : reader.GetString(2),
+                    CreatedDate = await reader.IsDBNullAsync(3) ? null : reader.GetDateTime(3),
+                    ModifiedDate = await reader.IsDBNullAsync(4) ? null : reader.GetDateTime(4)
+                };
+                syn.ParseBaseObjectName();
+                newSynonyms.Add(syn);
+            }
+
+            Synonyms = newSynonyms;
+            AreSynonymsLoaded = true;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error loading Synonyms");
+            OnError?.Invoke($"Error loading synonyms: {ex.Message}");
+        }
+        finally
+        {
+            IsLoadingSynonyms = false;
+            OnSynonymsLoaded?.Invoke();
+        }
+    }
+
+    public async Task LoadSequencesAsync()
+    {
+        if (AreSequencesLoaded || !IsDatabaseConnected) return;
+
+        IsLoadingSequences = true;
+        Sequences = new List<SequenceInfo>();
+        OnSequencesLoaded?.Invoke();
+
+        try
+        {
+            using var conn = new SqlConnection(_connectionService.ConnectionString);
+            await conn.OpenAsync();
+
+            var sql = @"
+                SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
+
+                IF OBJECT_ID('sys.sequences') IS NOT NULL
+                BEGIN
+                    SELECT
+                        s.name AS SchemaName,
+                        seq.name AS SequenceName,
+                        t.name AS DataType,
+                        seq.precision AS Precision,
+                        seq.scale AS Scale,
+                        CAST(seq.start_value AS NVARCHAR(100)) AS StartValue,
+                        CAST(seq.increment AS NVARCHAR(100)) AS Increment,
+                        CAST(seq.minimum_value AS NVARCHAR(100)) AS MinimumValue,
+                        CAST(seq.maximum_value AS NVARCHAR(100)) AS MaximumValue,
+                        CAST(seq.current_value AS NVARCHAR(100)) AS CurrentValue,
+                        seq.is_cycling AS IsCycling,
+                        seq.is_cached AS IsCached,
+                        CAST(seq.cache_size AS NVARCHAR(100)) AS CacheSize,
+                        seq.is_exhausted AS IsExhausted,
+                        seq.create_date AS CreatedDate,
+                        seq.modify_date AS ModifiedDate
+                    FROM sys.sequences seq
+                    JOIN sys.schemas s ON seq.schema_id = s.schema_id
+                    JOIN sys.types t ON seq.user_type_id = t.user_type_id
+                    WHERE seq.is_ms_shipped = 0
+                    ORDER BY s.name, seq.name;
+                END
+            ";
+
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = sql;
+            cmd.CommandTimeout = 600;
+
+            using var reader = await cmd.ExecuteReaderAsync();
+            var newSequences = new List<SequenceInfo>();
+            while (await reader.ReadAsync())
+            {
+                newSequences.Add(new SequenceInfo
+                {
+                    Schema = reader.GetString(0),
+                    Name = reader.GetString(1),
+                    DataType = await reader.IsDBNullAsync(2) ? string.Empty : reader.GetString(2),
+                    Precision = await reader.IsDBNullAsync(3) ? (byte)0 : Convert.ToByte(reader.GetValue(3)),
+                    Scale = await reader.IsDBNullAsync(4) ? (byte)0 : Convert.ToByte(reader.GetValue(4)),
+                    StartValue = await reader.IsDBNullAsync(5) ? string.Empty : reader.GetString(5),
+                    Increment = await reader.IsDBNullAsync(6) ? string.Empty : reader.GetString(6),
+                    MinimumValue = await reader.IsDBNullAsync(7) ? string.Empty : reader.GetString(7),
+                    MaximumValue = await reader.IsDBNullAsync(8) ? string.Empty : reader.GetString(8),
+                    CurrentValue = await reader.IsDBNullAsync(9) ? string.Empty : reader.GetString(9),
+                    IsCycling = !await reader.IsDBNullAsync(10) && reader.GetBoolean(10),
+                    IsCached = !await reader.IsDBNullAsync(11) && reader.GetBoolean(11),
+                    CacheSize = await reader.IsDBNullAsync(12) ? null : reader.GetString(12),
+                    IsExhausted = !await reader.IsDBNullAsync(13) && reader.GetBoolean(13),
+                    CreatedDate = await reader.IsDBNullAsync(14) ? null : reader.GetDateTime(14),
+                    ModifiedDate = await reader.IsDBNullAsync(15) ? null : reader.GetDateTime(15)
+                });
+            }
+
+            Sequences = newSequences;
+            AreSequencesLoaded = true;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error loading Sequences");
+            OnError?.Invoke($"Error loading sequences: {ex.Message}");
+        }
+        finally
+        {
+            IsLoadingSequences = false;
+            OnSequencesLoaded?.Invoke();
+        }
+    }
+
+    public async Task LoadSequenceDependenciesAsync(string fullName)
+    {
+        var sequence = Sequences.FirstOrDefault(s => s.FullName.Equals(fullName, StringComparison.OrdinalIgnoreCase));
+        if (sequence == null || sequence.AreDependenciesLoaded || string.IsNullOrEmpty(_connectionService.ConnectionString)) return;
+
+        try
+        {
+            using var conn = new SqlConnection(_connectionService.ConnectionString);
+            var sql = @"
+                DECLARE @SeqId INT = OBJECT_ID(@FullName);
+
+                IF @SeqId IS NOT NULL
+                BEGIN
+                    SELECT DISTINCT
+                        CASE WHEN o.type IN ('D', 'C') AND po.object_id IS NOT NULL THEN ps.name ELSE s.name END AS SourceSchema,
+                        CASE WHEN o.type IN ('D', 'C') AND po.object_id IS NOT NULL THEN po.name ELSE o.name END AS SourceName,
+                        CASE WHEN o.type IN ('D', 'C') AND po.object_id IS NOT NULL THEN po.type ELSE o.type END AS SourceType
+                    FROM sys.sql_expression_dependencies d
+                    JOIN sys.objects o ON d.referencing_id = o.object_id
+                    JOIN sys.schemas s ON o.schema_id = s.schema_id
+                    LEFT JOIN sys.objects po ON o.parent_object_id = po.object_id
+                    LEFT JOIN sys.schemas ps ON po.schema_id = ps.schema_id
+                    WHERE d.referenced_id = @SeqId
+                    OPTION (RECOMPILE);
+                END
+            ";
+
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = sql;
+            cmd.Parameters.AddWithValue("@FullName", fullName);
+            cmd.CommandTimeout = 300;
+
+            await conn.OpenAsync();
+            using var reader = await cmd.ExecuteReaderAsync();
+
+            var usedBy = new List<Dependency>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            while (await reader.ReadAsync())
+            {
+                var srcSchema = await reader.IsDBNullAsync(0) ? string.Empty : reader.GetString(0);
+                var srcName = await reader.IsDBNullAsync(1) ? string.Empty : reader.GetString(1);
+                var srcType = await reader.IsDBNullAsync(2) ? null : reader.GetString(2)?.Trim();
+                if (string.IsNullOrEmpty(srcName)) continue;
+
+                string depType = srcType switch
+                {
+                    "U" => "Table",
+                    "V" => "View",
+                    "P" or "PC" => "Procedure",
+                    "FN" or "IF" or "TF" or "FS" or "FT" => "Function",
+                    "TR" or "TA" => "Trigger",
+                    _ => "Other"
+                };
+
+                var dep = new Dependency { Schema = srcSchema, Name = srcName, Type = depType };
+                if (seen.Add($"{depType}:{dep.FullName}"))
+                {
+                    usedBy.Add(dep);
+                }
+            }
+
+            sequence.UsedBy = usedBy;
+            sequence.AreDependenciesLoaded = true;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error fetching dependencies for sequence {FullName}", fullName);
+            OnError?.Invoke($"Error fetching dependencies for sequence {fullName}: {ex.Message}");
+        }
+    }
+
+    public async Task LoadTableIndexesAsync(string fullName)
+    {
+        var table = Tables.FirstOrDefault(t => t.FullName.Equals(fullName, StringComparison.OrdinalIgnoreCase));
+        if (table == null || table.AreIndexesLoaded || string.IsNullOrEmpty(_connectionService.ConnectionString)) return;
+
+        try
+        {
+            using var conn = new SqlConnection(_connectionService.ConnectionString);
+            var sql = @"
+                SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
+
+                DECLARE @TableId INT = OBJECT_ID(@FullName);
+                IF @TableId IS NOT NULL
+                BEGIN
+                    SELECT
+                        i.index_id AS IndexId,
+                        i.name AS IndexName,
+                        i.type_desc AS TypeDesc,
+                        i.is_unique AS IsUnique,
+                        i.is_primary_key AS IsPrimaryKey,
+                        i.is_unique_constraint AS IsUniqueConstraint,
+                        i.is_disabled AS IsDisabled,
+                        i.has_filter AS HasFilter,
+                        i.filter_definition AS FilterDefinition,
+                        i.fill_factor AS FillFactor,
+                        c.name AS ColumnName,
+                        ic.key_ordinal AS KeyOrdinal,
+                        ic.is_descending_key AS IsDescending,
+                        ic.is_included_column AS IsIncluded
+                    FROM sys.indexes i
+                    LEFT JOIN sys.index_columns ic ON i.object_id = ic.object_id AND i.index_id = ic.index_id
+                    LEFT JOIN sys.columns c ON ic.object_id = c.object_id AND ic.column_id = c.column_id
+                    WHERE i.object_id = @TableId
+                      AND i.type > 0
+                      AND i.name IS NOT NULL
+                    ORDER BY i.is_primary_key DESC, i.index_id, ic.is_included_column, ic.key_ordinal, ic.index_column_id;
+                END
+            ";
+
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = sql;
+            cmd.Parameters.AddWithValue("@FullName", fullName);
+            cmd.CommandTimeout = 300;
+
+            await conn.OpenAsync();
+            using var reader = await cmd.ExecuteReaderAsync();
+
+            var indexMap = new Dictionary<int, TableIndexInfo>();
+            var ordered = new List<TableIndexInfo>();
+            while (await reader.ReadAsync())
+            {
+                int indexId = reader.GetInt32(0);
+                if (!indexMap.TryGetValue(indexId, out var idx))
+                {
+                    idx = new TableIndexInfo
+                    {
+                        Name = reader.GetString(1),
+                        TypeDesc = await reader.IsDBNullAsync(2) ? string.Empty : reader.GetString(2),
+                        IsUnique = reader.GetBoolean(3),
+                        IsPrimaryKey = reader.GetBoolean(4),
+                        IsUniqueConstraint = reader.GetBoolean(5),
+                        IsDisabled = reader.GetBoolean(6),
+                        HasFilter = reader.GetBoolean(7),
+                        FilterDefinition = await reader.IsDBNullAsync(8) ? null : reader.GetString(8),
+                        FillFactor = await reader.IsDBNullAsync(9) ? 0 : Convert.ToInt32(reader.GetValue(9))
+                    };
+                    indexMap[indexId] = idx;
+                    ordered.Add(idx);
+                }
+
+                if (!await reader.IsDBNullAsync(10))
+                {
+                    idx.Columns.Add(new TableIndexColumnInfo
+                    {
+                        Name = reader.GetString(10),
+                        KeyOrdinal = await reader.IsDBNullAsync(11) ? 0 : Convert.ToInt32(reader.GetValue(11)),
+                        IsDescending = !await reader.IsDBNullAsync(12) && reader.GetBoolean(12),
+                        IsIncluded = !await reader.IsDBNullAsync(13) && reader.GetBoolean(13)
+                    });
+                }
+            }
+
+            table.Indexes = ordered;
+            table.AreIndexesLoaded = true;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error loading indexes for table {FullName}", fullName);
+            OnError?.Invoke($"Error loading indexes for table {fullName}: {ex.Message}");
+        }
+    }
+
     public async Task LoadTableDependenciesAsync(string fullName)
     {
         var table = Tables.FirstOrDefault(t => t.FullName == fullName);
@@ -1250,7 +1989,20 @@ public class SchemaService
                 JOIN sys.objects o ON d.referencing_id = o.object_id
                 JOIN sys.schemas s ON o.schema_id = s.schema_id
                 WHERE d.referenced_id = @RefId
-                OPTION (RECOMPILE)";
+                OPTION (RECOMPILE);
+
+                SELECT
+                    ISNULL(s.name, '') AS TriggerSchema,
+                    tr.name AS TriggerName,
+                    tr.is_instead_of_trigger AS IsInsteadOf,
+                    tr.is_disabled AS IsDisabled
+                FROM sys.triggers tr
+                JOIN sys.objects o ON tr.object_id = o.object_id
+                LEFT JOIN sys.schemas s ON o.schema_id = s.schema_id
+                WHERE tr.parent_class = 1
+                  AND tr.parent_id = @RefId
+                  AND tr.is_ms_shipped = 0
+                ORDER BY tr.name;";
 
             using var cmd = conn.CreateCommand();
             cmd.CommandText = sql;
@@ -1262,12 +2014,15 @@ public class SchemaService
             
             table.ReferencedByViews.Clear();
             table.ReferencedBySPs.Clear();
+            table.ReferencedByTriggers.Clear();
+            var crossTableTriggers = new List<Dependency>();
 
             while (await reader.ReadAsync())
             {
-                var schema = await reader.IsDBNullAsync(0) ? null : reader.GetString(0);
-                var name = await reader.IsDBNullAsync(1) ? null : reader.GetString(1);
+                var schema = await reader.IsDBNullAsync(0) ? string.Empty : reader.GetString(0);
+                var name = await reader.IsDBNullAsync(1) ? string.Empty : reader.GetString(1);
                 var type = await reader.IsDBNullAsync(2) ? null : reader.GetString(2)?.Trim();
+                if (string.IsNullOrEmpty(name)) continue;
 
                 if (type == "V")
                     table.ReferencedByViews.Add(new Dependency { Schema = schema, Name = name, Type = "View" });
@@ -1275,6 +2030,37 @@ public class SchemaService
                     table.ReferencedBySPs.Add(new Dependency { Schema = schema, Name = name, Type = "Procedure" });
                 else if (type == "FN" || type == "IF" || type == "TF")
                     table.ReferencedBySPs.Add(new Dependency { Schema = schema, Name = name, Type = "Function" });
+                else if (type == "TR" || type == "TA")
+                    crossTableTriggers.Add(new Dependency { Schema = schema, Name = name, Type = "Trigger (References Table)" });
+            }
+
+            var seenTriggers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (await reader.NextResultAsync())
+            {
+                while (await reader.ReadAsync())
+                {
+                    var schema = await reader.IsDBNullAsync(0) ? string.Empty : reader.GetString(0);
+                    var name = await reader.IsDBNullAsync(1) ? string.Empty : reader.GetString(1);
+                    bool isInsteadOf = !await reader.IsDBNullAsync(2) && reader.GetBoolean(2);
+                    bool isDisabled = !await reader.IsDBNullAsync(3) && reader.GetBoolean(3);
+                    if (string.IsNullOrEmpty(name)) continue;
+
+                    var timing = isInsteadOf ? "INSTEAD OF" : "AFTER";
+                    var state = isDisabled ? ", Disabled" : "";
+                    var dep = new Dependency { Schema = schema, Name = name, Type = $"Trigger ({timing}{state})" };
+                    if (seenTriggers.Add(dep.FullName))
+                    {
+                        table.ReferencedByTriggers.Add(dep);
+                    }
+                }
+            }
+
+            foreach (var trDep in crossTableTriggers)
+            {
+                if (seenTriggers.Add(trDep.FullName))
+                {
+                    table.ReferencedByTriggers.Add(trDep);
+                }
             }
 
             table.AreDependenciesLoaded = true;
@@ -1965,6 +2751,28 @@ ORDER BY i.name, ic.is_included_column, ic.key_ordinal;
         {
             table.Definition = await GenerateTableDdlAsync(fullName);
             table.IsDefinitionLoaded = true;
+            return;
+        }
+
+        var trigger = Triggers.FirstOrDefault(t => t.FullName.Equals(fullName, StringComparison.OrdinalIgnoreCase));
+        if (trigger != null)
+        {
+            if (trigger.IsDefinitionLoaded) return;
+            try
+            {
+                using var conn = new SqlConnection(_connectionService.ConnectionString);
+                await conn.OpenAsync();
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = "SELECT definition FROM sys.sql_modules WHERE object_id = @ObjectId";
+                cmd.Parameters.AddWithValue("@ObjectId", trigger.ObjectId);
+                trigger.Definition = await cmd.ExecuteScalarAsync() as string;
+                trigger.IsDefinitionLoaded = true;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Error fetching definition for trigger {FullName}", fullName);
+                OnError?.Invoke($"Error fetching definition for trigger {fullName}: {ex.Message}");
+            }
             return;
         }
 

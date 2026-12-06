@@ -170,6 +170,21 @@
                        class="list-group-item list-group-item-action bg-transparent border-0 sidebar-subitem @(IsTypeExplorerActive ? "active" : "")">
                         <span>Types</span>
                     </a>
+
+                    <a href="triggers"
+                       class="list-group-item list-group-item-action bg-transparent border-0 sidebar-subitem @(IsTriggerExplorerActive ? "active" : "")">
+                        <span>Triggers</span>
+                    </a>
+
+                    <a href="synonyms"
+                       class="list-group-item list-group-item-action bg-transparent border-0 sidebar-subitem @(IsSynonymExplorerActive ? "active" : "")">
+                        <span>Synonyms</span>
+                    </a>
+
+                    <a href="sequences"
+                       class="list-group-item list-group-item-action bg-transparent border-0 sidebar-subitem @(IsSequenceExplorerActive ? "active" : "")">
+                        <span>Sequences</span>
+                    </a>
                 </div>
             }
 
@@ -228,8 +243,11 @@
     private bool IsSpExplorerActive => CurrentUrl.Contains("/procs") || CurrentUrl.Contains("/proc/");
     private bool IsFunctionExplorerActive => CurrentUrl.Contains("/functions") || CurrentUrl.Contains("/function/");
     private bool IsTypeExplorerActive => CurrentUrl.Contains("/types") || CurrentUrl.Contains("/type/");
+    private bool IsTriggerExplorerActive => CurrentUrl.Contains("/triggers") || CurrentUrl.Contains("/trigger/");
+    private bool IsSynonymExplorerActive => CurrentUrl.Contains("/synonyms") || CurrentUrl.Contains("/synonym/");
+    private bool IsSequenceExplorerActive => CurrentUrl.Contains("/sequences") || CurrentUrl.Contains("/sequence/");
     private bool IsAppCenterActive => CurrentUrl.Contains("/app-center");
-    private bool IsAnyExplorerActive => IsExplorerActive || IsViewExplorerActive || IsSpExplorerActive || IsFunctionExplorerActive || IsTypeExplorerActive;
+    private bool IsAnyExplorerActive => IsExplorerActive || IsViewExplorerActive || IsSpExplorerActive || IsFunctionExplorerActive || IsTypeExplorerActive || IsTriggerExplorerActive || IsSynonymExplorerActive || IsSequenceExplorerActive;
 
     private void ToggleExplorers()
     {

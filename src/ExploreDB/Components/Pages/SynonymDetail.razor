@@ -1,0 +1,448 @@
+@page "/synonym/{FullName}"
+@using ExploreDB.Services
+@using BlazorMonaco.Editor
+@using BlazorMonaco
+@inject SchemaService SchemaService
+@inject ConnectionService ConnectionService
+@inject IJSRuntime JS
+@inject NavigationManager Navigation
+@inject QueryStateService QueryStateService
+@inject Microsoft.Extensions.Configuration.IConfiguration Config
+@inject ThemeService ThemeService
+@inject WindowManagerService WindowManager
+@implements IDisposable
+
+<div class="container-fluid">
+    @if (IsLoading)
+    {
+        <LoadingSpinner />
+    }
+    else if (Synonym == null)
+    {
+        <div class="alert alert-warning">Synonym not found: @FullName</div>
+    }
+    else
+    {
+        <!-- Header -->
+        <div class="row mb-4 align-items-center">
+            <div class="col">
+                <div class="d-flex align-items-center gap-3">
+                    <div class="d-flex flex-column overflow-hidden justify-content-center" style="min-width: 0;">
+                        <h5 class="mb-0 fw-bold text-wrap d-flex align-items-center gap-2" style="color: var(--app-text); letter-spacing: 0.5px; word-break: break-word;">
+                            @Synonym.Name
+                            <span class="badge object-badge-alias-type fw-normal align-middle" style="font-size: 0.45em; padding: 0.35em 0.6em;">SYNONYM</span>
+                            @if (Synonym.IsCrossDatabase)
+                            {
+                                <span class="badge bg-warning bg-opacity-25 text-warning border border-warning fw-normal align-middle" style="font-size: 0.45em; padding: 0.35em 0.6em;">CROSS-DB</span>
+                            }
+                            @if (!IsPopout)
+                            {
+                                <button class="btn btn-sm btn-outline-secondary border-0 ms-2" style="padding: 2px 6px;" title="Pop Out" @onclick="PopOutSchema"><i class="bi bi-box-arrow-up-right popout-icon"></i></button>
+                            }
+                        </h5>
+                        <small class="text-muted fw-bold" style="font-size: 0.7em; letter-spacing: 1px; margin-top: 2px;">
+                            SCHEMA: <span class="text-lowercase">@Synonym.Schema</span>
+                        </small>
+                    </div>
+                </div>
+            </div>
+            <div class="col-auto">
+                @if ((IsPopout && !IsPopoutRoot) || (!IsPopout && !string.IsNullOrEmpty(ReturnUrl)))
+                {
+                    <a href="javascript:void(0)" @onclick="NavigateBack" class="btn btn-outline-secondary d-inline-flex align-items-center gap-2 hover-scale transition-transform fw-medium rounded-pill px-3 py-1 shadow-sm" style="color: var(--app-text); border-color: var(--app-border);">
+                        <i class="bi bi-arrow-left"></i> Back
+                    </a>
+                }
+            </div>
+        </div>
+
+        <!-- Tabs Navigation -->
+        <ul class="nav nav-tabs border-secondary mb-4">
+            <li class="nav-item">
+                <a class="nav-link @(ActiveTab == "Overview" ? "active bg-transparent border-secondary border-bottom-0 fw-bold" : "text-muted border-transparent")"
+                   @onclick='() => SetActiveTab("Overview")' style="cursor:pointer; @(ActiveTab == "Overview" ? "color: var(--app-text) !important;" : "")">
+                    Overview
+                </a>
+            </li>
+            <li class="nav-item">
+                <a class="nav-link @(ActiveTab == "Definition" ? "active bg-transparent border-secondary border-bottom-0 fw-bold" : "text-muted border-transparent")"
+                   @onclick='() => SetActiveTab("Definition")' style="cursor:pointer; @(ActiveTab == "Definition" ? "color: var(--app-text) !important;" : "")">
+                    Definition
+                </a>
+            </li>
+        </ul>
+
+        <div class="tab-content pb-5">
+            @if (ActiveTab == "Overview")
+            {
+                var resolvedTarget = ResolveLocalTarget(Synonym);
+                <div class="card glass-card" style="color: var(--app-text);">
+                    <div class="card-body">
+                        <div class="row py-2">
+                            <div class="col-md-3 text-muted fw-bold">Base Object Name</div>
+                            <div class="col-md-9 font-monospace">@Synonym.BaseObjectName</div>
+                        </div>
+                        <hr style="border-color: var(--app-border);" />
+                        @if (!string.IsNullOrEmpty(Synonym.TargetServer))
+                        {
+                            <div class="row py-2">
+                                <div class="col-md-3 text-muted fw-bold">Target Server</div>
+                                <div class="col-md-9 font-monospace">@Synonym.TargetServer</div>
+                            </div>
+                            <hr style="border-color: var(--app-border);" />
+                        }
+                        <div class="row py-2">
+                            <div class="col-md-3 text-muted fw-bold">Target Database</div>
+                            <div class="col-md-9 font-monospace">@(!string.IsNullOrEmpty(Synonym.TargetDatabase) ? Synonym.TargetDatabase : SchemaService.ActiveDatabase)</div>
+                        </div>
+                        <hr style="border-color: var(--app-border);" />
+                        <div class="row py-2">
+                            <div class="col-md-3 text-muted fw-bold">Target Schema</div>
+                            <div class="col-md-9 font-monospace">@(!string.IsNullOrEmpty(Synonym.TargetSchema) ? Synonym.TargetSchema : "dbo")</div>
+                        </div>
+                        <hr style="border-color: var(--app-border);" />
+                        <div class="row py-2 align-items-center">
+                            <div class="col-md-3 text-muted fw-bold">Target Object</div>
+                            <div class="col-md-9">
+                                @if (resolvedTarget != null)
+                                {
+                                    <a href="@resolvedTarget.Value.Link" class="text-decoration-none d-inline-flex align-items-center gap-2 fw-bold" style="color: var(--primary-color);">
+                                        <span class="font-monospace">@Synonym.TargetObject</span>
+                                        <span class="badge bg-secondary bg-opacity-25 border border-secondary" style="font-size: 0.72rem; color: var(--app-text);">@resolvedTarget.Value.Kind</span>
+                                        <i class="bi bi-arrow-right-short"></i>
+                                    </a>
+                                }
+                                else
+                                {
+                                    <span class="font-monospace">@(Synonym.TargetObject ?? Synonym.BaseObjectName)</span>
+                                    @if (Synonym.IsCrossDatabase)
+                                    {
+                                        <span class="text-muted small ms-2">(External server or database target)</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="text-muted small ms-2">(Object not found in current database schema)</span>
+                                    }
+                                }
+                            </div>
+                        </div>
+                        @if (Synonym.CreatedDate.HasValue || Synonym.ModifiedDate.HasValue)
+                        {
+                            <hr style="border-color: var(--app-border);" />
+                            <div class="row py-2">
+                                <div class="col-md-3 text-muted fw-bold">Timestamps</div>
+                                <div class="col-md-9 text-muted small d-flex flex-wrap gap-4">
+                                    @if (Synonym.CreatedDate.HasValue)
+                                    {
+                                        <span><strong>Created:</strong> @Synonym.CreatedDate.Value.ToString("yyyy-MM-dd HH:mm:ss")</span>
+                                    }
+                                    @if (Synonym.ModifiedDate.HasValue)
+                                    {
+                                        <span><strong>Modified:</strong> @Synonym.ModifiedDate.Value.ToString("yyyy-MM-dd HH:mm:ss")</span>
+                                    }
+                                </div>
+                            </div>
+                        }
+                    </div>
+                </div>
+            }
+            else if (ActiveTab == "Definition")
+            {
+                <div class="card glass-card @(IsDefinitionExpanded ? "position-fixed top-0 start-0 w-100 h-100 m-0 rounded-0" : "mb-4")"
+                     style="@(IsDefinitionExpanded ? "z-index: 2100; height: 100vh; background-color: var(--app-bg);" : "border: 1px solid var(--app-border); color: var(--app-text);")"
+                     @onkeydown="HandleDefinitionKeyDown" tabindex="@(IsDefinitionExpanded ? "0" : "-1")">
+                    <div class="card-header py-2 px-3 d-flex justify-content-between align-items-center detail-card-header" style="border-bottom: 1px solid var(--app-border);">
+                        <span class="fw-bold" style="font-size: 0.95rem;">
+                            @(IsDefinitionExpanded ? $"{Synonym.Schema}.{Synonym.Name} — Synonym Definition" : "Synonym Definition")
+                        </span>
+                        <div class="d-flex align-items-center gap-2">
+                            <button class="btn btn-sm btn-outline-secondary d-flex align-items-center gap-1 @(DefinitionCopied ? "btn-success text-white" : "")"
+                                    @onclick="CopyDefinition" title="Copy to clipboard">
+                                <i class="bi @(DefinitionCopied ? "bi-check2" : "bi-clipboard")"></i> @(DefinitionCopied ? "Copied" : "Copy")
+                            </button>
+                            <button type="button" class="btn btn-sm btn-outline-secondary d-flex align-items-center gap-1 shadow-sm"
+                                    @onclick="@(() => LoadAndRunQuery(Synonym.Definition, $"{Synonym.Name}_Def.sql"))" title="Open in Query Runner">
+                                <i class="bi bi-box-arrow-up-right"></i> <span>Open in Editor</span>
+                            </button>
+                            <button class="btn btn-sm btn-outline-secondary d-flex align-items-center justify-content-center"
+                                    @onclick="ToggleExpandDefinition"
+                                    title="@(IsDefinitionExpanded ? "Restore down (Esc)" : "Expand to full screen")">
+                                <i class="bi @(IsDefinitionExpanded ? "bi-fullscreen-exit" : "bi-arrows-fullscreen")"></i>
+                            </button>
+                        </div>
+                    </div>
+                    <div class="card-body p-0 position-relative" style="@(IsDefinitionExpanded ? "height: calc(100vh - 49px);" : "")">
+                        <div style="@(IsDefinitionExpanded ? "height: 100%;" : "height: 360px; min-height: 220px; resize: vertical;") overflow: hidden;">
+                            <StandaloneCodeEditor @ref="_definitionEditor" Id="synonym-definition-editor" CssClass="w-100 h-100" ConstructionOptions="DefinitionEditorOptions" />
+                        </div>
+                    </div>
+                </div>
+            }
+        </div>
+    }
+</div>
+
+@if (ShowLimitAlert)
+{
+    <div class="modal fade show d-block" tabindex="-1" style="background-color: rgba(0,0,0,0.6); backdrop-filter: blur(4px); z-index: 2000;">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content shadow-lg" style="background: var(--app-surface); color: var(--app-text); border: 1px solid var(--app-border);">
+                <div class="modal-header" style="border-bottom: 1px solid var(--app-border);">
+                    <h5 class="modal-title text-warning"><i class="bi bi-exclamation-triangle-fill me-2"></i>Tab Limit Reached</h5>
+                    <button type="button" class="btn-close @(ThemeService.IsDark ? "btn-close-white" : "")" @onclick="() => ShowLimitAlert = false"></button>
+                </div>
+                <div class="modal-body">
+                    <p class="mb-0">You have reached the maximum limit of <strong>@(Config.GetValue<int>("MaxOpenTabs", 20))</strong> open query tabs.</p>
+                </div>
+                <div class="modal-footer" style="border-top: 1px solid var(--app-border);">
+                    <button type="button" class="btn btn-primary px-4" @onclick="() => ShowLimitAlert = false">Got it</button>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+@if (ShowPopoutLimitAlert)
+{
+    <div class="modal fade show d-block" tabindex="-1" style="background-color: rgba(0,0,0,0.6); backdrop-filter: blur(4px); z-index: 2000;">
+        <div class="modal-dialog modal-dialog-centered">
+            <div class="modal-content shadow-lg" style="background: var(--app-surface); color: var(--app-text); border: 1px solid var(--app-border);">
+                <div class="modal-header" style="border-bottom: 1px solid var(--app-border);">
+                    <h5 class="modal-title text-warning"><i class="bi bi-exclamation-triangle-fill me-2"></i>Popout Limit Reached</h5>
+                    <button type="button" class="btn-close @(ThemeService.IsDark ? "btn-close-white" : "")" @onclick="() => ShowPopoutLimitAlert = false"></button>
+                </div>
+                <div class="modal-body">
+                    <p class="mb-0">You have reached the maximum limit of <strong>@(Config.GetValue<int>("MaxSchemaPopouts", 5))</strong> open popout windows.</p>
+                </div>
+                <div class="modal-footer" style="border-top: 1px solid var(--app-border);">
+                    <button type="button" class="btn btn-primary px-4" @onclick="() => ShowPopoutLimitAlert = false">Got it</button>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public string FullName { get; set; } = string.Empty;
+    [SupplyParameterFromQuery] public string? ReturnUrl { get; set; }
+
+    [CascadingParameter(Name = "IsPopout")] public bool IsPopout { get; set; }
+    [CascadingParameter(Name = "IsPopoutRoot")] public bool IsPopoutRoot { get; set; }
+
+    private SynonymInfo? Synonym;
+    private bool IsLoading = true;
+    private string ActiveTab = "Overview";
+    private bool DefinitionCopied = false;
+    private bool IsDefinitionExpanded = false;
+    private StandaloneCodeEditor? _definitionEditor;
+    private bool ShowLimitAlert = false;
+    private bool ShowPopoutLimitAlert = false;
+
+    private static readonly Dictionary<string, string> _schemaTabCache = new(StringComparer.OrdinalIgnoreCase);
+    private IDisposable? _locationChangingRegistration;
+
+    protected override void OnInitialized()
+    {
+        ThemeService.OnThemeChanged += HandleThemeChanged;
+        _locationChangingRegistration = Navigation.RegisterLocationChangingHandler(OnLocationChanging);
+    }
+
+    private void HandleThemeChanged() => InvokeAsync(StateHasChanged);
+
+    private ValueTask OnLocationChanging(LocationChangingContext context)
+    {
+        if (!string.IsNullOrEmpty(FullName))
+        {
+            var decoded = Uri.UnescapeDataString(FullName);
+            _schemaTabCache[decoded] = ActiveTab;
+        }
+        return ValueTask.CompletedTask;
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        IsLoading = true;
+        await Task.Yield();
+
+        if (!SchemaService.AreSynonymsLoaded)
+        {
+            await SchemaService.LoadSynonymsAsync();
+        }
+
+        var decoded = Uri.UnescapeDataString(FullName);
+        Synonym = SchemaService.Synonyms.FirstOrDefault(s => s.FullName.Equals(decoded, StringComparison.OrdinalIgnoreCase));
+        ActiveTab = _schemaTabCache.TryGetValue(decoded, out var savedTab) ? savedTab : "Overview";
+
+        IsLoading = false;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            try { await JS.InvokeVoidAsync("scrollToMainTop"); } catch { }
+        }
+    }
+
+    private async Task SetActiveTab(string tab)
+    {
+        ActiveTab = tab;
+        if (tab != "Definition")
+        {
+            IsDefinitionExpanded = false;
+        }
+        if (tab == "Definition" && _definitionEditor != null && Synonym != null)
+        {
+            await _definitionEditor.SetValue(Synonym.Definition);
+        }
+    }
+
+    private async Task ToggleExpandDefinition()
+    {
+        IsDefinitionExpanded = !IsDefinitionExpanded;
+        StateHasChanged();
+        await Task.Delay(50);
+        if (_definitionEditor != null)
+        {
+            await _definitionEditor.Layout();
+        }
+    }
+
+    private async Task HandleDefinitionKeyDown(KeyboardEventArgs e)
+    {
+        if (IsDefinitionExpanded && e.Key == "Escape")
+        {
+            await ToggleExpandDefinition();
+        }
+    }
+
+    private StandaloneEditorConstructionOptions DefinitionEditorOptions(StandaloneCodeEditor editor) => new()
+    {
+        Language = "sql",
+        Theme = ThemeService.IsDark ? "vs-dark" : "vs",
+        Value = Synonym?.Definition ?? "",
+        AutomaticLayout = true,
+        ReadOnly = true,
+        Minimap = new EditorMinimapOptions { Enabled = false },
+        LineNumbers = "on",
+        ScrollBeyondLastLine = false,
+        FontSize = 14,
+        OverviewRulerBorder = false,
+        HideCursorInOverviewRuler = true,
+        FixedOverflowWidgets = true,
+        Scrollbar = new EditorScrollbarOptions { UseShadows = false }
+    };
+
+    private async Task CopyDefinition()
+    {
+        if (Synonym == null) return;
+        await JS.InvokeVoidAsync("navigator.clipboard.writeText", Synonym.Definition);
+        DefinitionCopied = true;
+        StateHasChanged();
+        await Task.Delay(1500);
+        DefinitionCopied = false;
+    }
+
+    private async Task LoadAndRunQuery(string queryText, string tabName)
+    {
+        if (QueryStateService.Tabs.Count >= Config.GetValue<int>("MaxOpenTabs", 20))
+        {
+            ShowLimitAlert = true;
+            return;
+        }
+
+        var newTab = new ExploreDB.Services.QueryTab
+        {
+            Name = tabName,
+            Content = queryText,
+            ConnectionString = ConnectionService.ConnectionString,
+            ConnectionName = ConnectionService.SavedConnections.FirstOrDefault(c => c.ConnectionString == ConnectionService.ConnectionString)?.Name ?? ""
+        };
+        QueryStateService.Tabs.Add(newTab);
+        QueryStateService.ActiveTabId = newTab.Id;
+        await QueryStateService.SaveTabsAsync();
+
+        if (IsPopout) WindowManager.NavigateMainWindow("/runner");
+        else Navigation.NavigateTo("/runner");
+    }
+
+    private (string Kind, string Link)? ResolveLocalTarget(SynonymInfo syn)
+    {
+        if (string.IsNullOrEmpty(syn.TargetObject)) return null;
+        if (!string.IsNullOrEmpty(syn.TargetServer)) return null;
+        if (!string.IsNullOrEmpty(syn.TargetDatabase) &&
+            !string.Equals(syn.TargetDatabase, SchemaService.ActiveDatabase, StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        var targetSchema = !string.IsNullOrEmpty(syn.TargetSchema) ? syn.TargetSchema : "dbo";
+        var targetFull = $"[{targetSchema}].[{syn.TargetObject}]";
+
+        string? prefix = null;
+        string? kind = null;
+
+        if (SchemaService.Tables.Any(t => t.FullName.Equals(targetFull, StringComparison.OrdinalIgnoreCase)))
+        {
+            prefix = "/table"; kind = "Table";
+        }
+        else if (SchemaService.Views.Any(v => v.FullName.Equals(targetFull, StringComparison.OrdinalIgnoreCase)))
+        {
+            prefix = "/view"; kind = "View";
+        }
+        else if (SchemaService.StoredProcedures.Any(s => s.FullName.Equals(targetFull, StringComparison.OrdinalIgnoreCase)))
+        {
+            prefix = "/proc"; kind = "Procedure";
+        }
+        else if (SchemaService.Functions.Any(f => f.FullName.Equals(targetFull, StringComparison.OrdinalIgnoreCase)))
+        {
+            prefix = "/function"; kind = "Function";
+        }
+        else if (SchemaService.Synonyms.Any(s => s.FullName.Equals(targetFull, StringComparison.OrdinalIgnoreCase)))
+        {
+            prefix = "/synonym"; kind = "Synonym";
+        }
+        else if (SchemaService.Sequences.Any(s => s.FullName.Equals(targetFull, StringComparison.OrdinalIgnoreCase)))
+        {
+            prefix = "/sequence"; kind = "Sequence";
+        }
+
+        if (prefix == null || kind == null) return null;
+
+        var currentRoute = Navigation.ToBaseRelativePath(Navigation.Uri);
+        var baseLink = $"{prefix}/{Uri.EscapeDataString(targetFull)}";
+        var link = string.IsNullOrWhiteSpace(currentRoute) ? baseLink : $"{baseLink}?returnUrl={Uri.EscapeDataString(currentRoute)}";
+        return (kind, link);
+    }
+
+    private void PopOutSchema()
+    {
+        var startPath = $"/synonym/{Uri.EscapeDataString(FullName)}";
+        var windowTitle = $"{Synonym?.Schema}.{Synonym?.Name} (Synonym)";
+        if (!WindowManager.OpenSchemaPopout(startPath, windowTitle))
+        {
+            ShowPopoutLimitAlert = true;
+        }
+    }
+
+    private async Task NavigateBack()
+    {
+        if (IsPopout)
+        {
+            await JS.InvokeVoidAsync("history.back");
+            return;
+        }
+        if (!string.IsNullOrWhiteSpace(ReturnUrl))
+        {
+            Navigation.NavigateTo(ReturnUrl);
+            return;
+        }
+        Navigation.NavigateTo("/synonyms");
+    }
+
+    public void Dispose()
+    {
+        ThemeService.OnThemeChanged -= HandleThemeChanged;
+        _locationChangingRegistration?.Dispose();
+    }
+}
