@@ -1626,7 +1626,8 @@ public class SchemaService
                 var tSchema = await reader.IsDBNullAsync(0) ? string.Empty : reader.GetString(0);
                 var tName = await reader.IsDBNullAsync(1) ? string.Empty : reader.GetString(1);
                 var tType = await reader.IsDBNullAsync(2) ? null : reader.GetString(2)?.Trim();
-                if (string.IsNullOrEmpty(tName)) continue;
+                // Skip SQL Server trigger pseudo-tables (inserted/deleted), #temp tables, and unresolved schema-less entries
+                if (string.IsNullOrEmpty(tSchema) || string.IsNullOrEmpty(tName)) continue;
 
                 string depType = tType switch
                 {
@@ -1901,7 +1902,7 @@ public class SchemaService
                         i.is_disabled AS IsDisabled,
                         i.has_filter AS HasFilter,
                         i.filter_definition AS FilterDefinition,
-                        i.fill_factor AS FillFactor,
+                        i.fill_factor AS IndexFillFactor,
                         c.name AS ColumnName,
                         ic.key_ordinal AS KeyOrdinal,
                         ic.is_descending_key AS IsDescending,

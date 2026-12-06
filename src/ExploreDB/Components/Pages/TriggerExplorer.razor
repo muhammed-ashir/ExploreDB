@@ -117,31 +117,23 @@ else
             @foreach (var tr in PagedTriggers)
             {
                 var scopeDisplay = tr.ParentClass == "DDL"
-                    ? "ON: DATABASE (DDL)"
-                    : $"ON: {tr.ParentSchema}.{tr.ParentName} ({tr.ParentType})";
+                    ? "ON: DATABASE"
+                    : $"ON: {tr.ParentSchema}.{tr.ParentName}";
+                var targetTooltip = tr.ParentClass == "DDL"
+                    ? "Database (DDL)"
+                    : $"{tr.ParentFullName} ({tr.ParentType})";
                 var eventsDisplay = tr.Events.Count > 0 ? string.Join(", ", tr.Events) : tr.TimingLabel;
                 <div class="col-12 col-xl-6 mb-3">
                     <a href="trigger/@Uri.EscapeDataString(tr.FullName)" class="text-decoration-none"
-                       data-bs-tooltip="true" data-bs-html="true" data-bs-title="<b>Type:</b> @tr.TimingLabel Trigger (@tr.ParentClass)<br/><b>Target:</b> @(tr.ParentFullName ?? "Database")<br/><b>Events:</b> @eventsDisplay<br/><b>Status:</b> @(tr.IsDisabled ? "Disabled" : "Enabled")" data-bs-placement="bottom">
+                       data-bs-tooltip="true" data-bs-html="true" data-bs-title="<b>Type:</b> @tr.TimingLabel Trigger (@tr.ParentClass)<br/><b>Target:</b> @targetTooltip<br/><b>Events:</b> @eventsDisplay<br/><b>Status:</b> @(tr.IsDisabled ? "Disabled" : "Enabled")" data-bs-placement="bottom">
                         <div class="card glass-card node-card h-100 py-3 px-4 d-flex flex-row align-items-center justify-content-between transition-transform hover-scale">
                             <div class="d-flex align-items-center gap-3 overflow-hidden w-100">
                                 <div class="fs-3 d-flex align-items-center justify-content-center flex-shrink-0 @(tr.IsDisabled ? "text-danger opacity-75" : "text-warning")" style="width: 40px;">
                                     <i class="bi bi-lightning-charge-fill"></i>
                                 </div>
                                 <div class="overflow-hidden flex-grow-1" style="min-width: 0;">
-                                    <div class="d-flex align-items-center gap-2 mb-1">
-                                        <h5 class="mb-0 fw-bold text-truncate" style="letter-spacing: 0.5px; color: var(--app-text);">@tr.Name</h5>
-                                        <span class="badge bg-secondary bg-opacity-25 border border-secondary flex-shrink-0" style="font-size: 0.65em; color: var(--app-text);">@tr.TimingLabel</span>
-                                        @if (tr.IsDisabled)
-                                        {
-                                            <span class="badge bg-danger bg-opacity-25 text-danger border border-danger flex-shrink-0" style="font-size: 0.65em;">DISABLED</span>
-                                        }
-                                    </div>
+                                    <h5 class="mb-1 fw-bold text-truncate" style="letter-spacing: 0.5px; color: var(--app-text);">@tr.Name</h5>
                                     <small class="text-muted fw-bold text-truncate d-block" style="font-size: 0.72em; letter-spacing: 0.5px;">@scopeDisplay</small>
-                                    @if (tr.Events.Count > 0)
-                                    {
-                                        <small class="text-muted text-truncate d-block mt-1" style="font-size: 0.72em;">Events: @eventsDisplay</small>
-                                    }
                                 </div>
                             </div>
                         </div>

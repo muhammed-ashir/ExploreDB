@@ -16,7 +16,7 @@ This folder contains database setup and test scripts for ExploreDB, organized by
     - Large Binary & Images ($> 64$ B) displayed as interactive badges (**PNG 45.2 KB**, **JPEG 2.1 KB**, **PDF 1.20 MB**, **General Binary 128.0 KB**), opening the Binary / Image Viewer Modal.
     - Exact boundary testing for 64-byte vs 65-byte thresholds.
   - **Multi-Schema Hierarchy**: `dbo`, `sales`, `hr`, `inventory`, `reporting`, `audit`, `security`.
-  - **Object Explorer Coverage**: Tables, Views, Indexed Views, Stored Procedures (including multi-result sets and `OUTPUT` parameters), Table-Valued Functions (ITVF & MSTVF), Scalar Functions, Triggers, Sequences, Synonyms, and User-Defined Types (UDT).
+  - **Object Explorer Coverage**: Tables, Views, Indexed Views, Secondary Indexes (Unique, Filtered, `INCLUDE`, Disabled, `FILLFACTOR`), Stored Procedures (including multi-result sets and `OUTPUT` parameters), Table-Valued Functions (ITVF & MSTVF), Scalar Functions, DML/DDL/`INSTEAD OF`/Disabled Triggers, Cycling/Decimal/Exhausted Sequences (with table default & SP usage), Local & Cross-DB Synonyms, and User-Defined Types (UDT).
   - **Paging & Filtering**: 500 realistic relational orders for testing pagination, filtering, and sorting in the grid.
   - **Circular Foreign Key Loops**: Built-in 2-table cycle (`dbo.Circular_Department` <-> `dbo.Circular_Employee`) and 3-table cyclic loop (`dbo.Exam_Body` -> `dbo.Exam_Product` -> `dbo.Exam_Session` -> `dbo.Exam_Body`) for testing the **Data Cleanup Tool** cycle detection and automatic constraint-disabling cleanup script generation.
 

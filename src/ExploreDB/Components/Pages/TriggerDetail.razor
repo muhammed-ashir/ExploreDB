@@ -31,14 +31,6 @@
                         <h5 class="mb-0 fw-bold text-wrap d-flex align-items-center gap-2" style="color: var(--app-text); letter-spacing: 0.5px; word-break: break-word;">
                             @Trigger.Name
                             <span class="badge bg-warning text-dark fw-normal align-middle" style="font-size: 0.45em; padding: 0.35em 0.6em;">@Trigger.TimingLabel TRIGGER</span>
-                            @if (Trigger.IsDisabled)
-                            {
-                                <span class="badge bg-danger text-white fw-normal align-middle" style="font-size: 0.45em; padding: 0.35em 0.6em;">DISABLED</span>
-                            }
-                            else
-                            {
-                                <span class="badge bg-success bg-opacity-25 text-success border border-success fw-normal align-middle" style="font-size: 0.45em; padding: 0.35em 0.6em;">ENABLED</span>
-                            }
                             @if (!IsPopout)
                             {
                                 <button class="btn btn-sm btn-outline-secondary border-0 ms-2" style="padding: 2px 6px;" title="Pop Out" @onclick="PopOutSchema"><i class="bi bi-box-arrow-up-right popout-icon"></i></button>
@@ -51,7 +43,7 @@
                             }
                             else
                             {
-                                <span>SCHEMA: <span class="text-lowercase">@Trigger.Schema</span> • ON @Trigger.ParentType.ToUpperInvariant(): @Trigger.ParentSchema.@Trigger.ParentName</span>
+                                <span>ON @Trigger.ParentType.ToUpperInvariant(): @Trigger.ParentSchema.@Trigger.ParentName</span>
                             }
                         </small>
                     </div>
@@ -106,15 +98,13 @@
                                 @if (!string.IsNullOrEmpty(Trigger.ParentFullName))
                                 {
                                     var parentLink = BuildParentLink(Trigger);
-                                    <a href="@parentLink" class="text-decoration-none d-inline-flex align-items-center gap-2 fw-bold" style="color: var(--primary-color);">
-                                        <i class="bi @(Trigger.ParentType == "View" ? "bi-layout-text-window" : "bi-table")"></i>
-                                        <span>@Trigger.ParentFullName</span>
-                                        <i class="bi bi-arrow-right-short"></i>
+                                    <a href="@parentLink" class="text-decoration-none fw-bold font-monospace" style="color: var(--primary-color);">
+                                        @Trigger.ParentFullName
                                     </a>
                                 }
                                 else
                                 {
-                                    <span>Database-scoped (`ON DATABASE`)</span>
+                                    <span>Database-scoped</span>
                                 }
                             </div>
                         </div>

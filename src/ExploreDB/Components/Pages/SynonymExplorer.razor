@@ -119,19 +119,8 @@ else
                                     <i class="bi bi-link-45deg"></i>
                                 </div>
                                 <div class="overflow-hidden flex-grow-1" style="min-width: 0;">
-                                    <div class="d-flex align-items-center gap-2 mb-1">
-                                        <h5 class="mb-0 fw-bold text-truncate" style="letter-spacing: 0.5px; color: var(--app-text);">@syn.Name</h5>
-                                        @if (syn.IsCrossDatabase)
-                                        {
-                                            <span class="badge bg-warning bg-opacity-25 text-warning border border-warning flex-shrink-0" style="font-size: 0.65em;">CROSS-DB</span>
-                                        }
-                                        else
-                                        {
-                                            <span class="badge bg-info bg-opacity-25 text-info border border-info flex-shrink-0" style="font-size: 0.65em;">LOCAL</span>
-                                        }
-                                    </div>
-                                    <small class="text-muted fw-bold text-truncate d-block" style="font-size: 0.7em; letter-spacing: 1px;">SCHEMA: <span class="text-lowercase">@syn.Schema</span></small>
-                                    <small class="text-muted text-truncate d-block mt-1 font-monospace" style="font-size: 0.74em;">FOR @syn.BaseObjectName</small>
+                                    <h5 class="mb-1 fw-bold text-truncate" style="letter-spacing: 0.5px; color: var(--app-text);">@syn.Name</h5>
+                                    <small class="text-muted text-truncate d-block font-monospace" style="font-size: 0.74em;">FOR @syn.BaseObjectName</small>
                                 </div>
                             </div>
                         </div>

@@ -14,7 +14,8 @@
 --    - Boundary testing: Exact 64-byte vs 65-byte thresholds
 -- 3. Multi-Schema Architectures (dbo, sales, hr, inventory, reporting, audit, security)
 -- 4. Complete Schema Hierarchy (Tables, Views, Indexed Views, Stored Procedures,
---    Multi-result set procedures, Scalar/Table-Valued Functions, Triggers, Sequences, Synonyms, UDTs)
+--    Multi-result set procedures, Scalar/Table-Valued Functions, DML/DDL/Disabled Triggers,
+--    Sequences, Local & Cross-DB Synonyms, Table Indexes, UDTs)
 -- 5. Data Editor, Paging & Filtering (500 realistic orders for testing grid pagination and search)
 -- 6. Circular Foreign Key Loops (2-table & 3-table cyclic loops to test Data Cleanup Tool cycle detection)
 -- =======================================================================================
@@ -81,6 +82,36 @@ CREATE SEQUENCE dbo.Seq_InvoiceNumber
     INCREMENT BY 1
     MINVALUE 10001
     MAXVALUE 99999999;
+GO
+
+CREATE SEQUENCE sales.Seq_DailyBatchNumber
+    AS INT
+    START WITH 1
+    INCREMENT BY 1
+    MINVALUE 1
+    MAXVALUE 999
+    CYCLE
+    CACHE 20;
+GO
+
+CREATE SEQUENCE reporting.Seq_FiscalBatchDecimal
+    AS DECIMAL(18,0)
+    START WITH 100
+    INCREMENT BY 10
+    MINVALUE 100
+    MAXVALUE 999999999
+    NO CYCLE
+    NO CACHE;
+GO
+
+CREATE SEQUENCE inventory.Seq_LimitedPromoCode
+    AS TINYINT
+    START WITH 1
+    INCREMENT BY 1
+    MINVALUE 1
+    MAXVALUE 2
+    NO CYCLE
+    NO CACHE;
 GO
 
 -- =======================================================================================
@@ -269,6 +300,51 @@ CREATE TABLE sales.OrderItems (
 GO
 
 -- =======================================================================================
+-- 7.1 SALES INVOICES (Default Sequence) & ADDITIONAL INDEXES
+-- =======================================================================================
+CREATE TABLE sales.Invoices (
+    InvoiceID INT IDENTITY(1,1) PRIMARY KEY,
+    InvoiceNumber BIGINT NOT NULL DEFAULT (NEXT VALUE FOR dbo.Seq_InvoiceNumber) UNIQUE,
+    OrderID INT NOT NULL REFERENCES sales.Orders(OrderID),
+    IssuedAt DATETIME2 NOT NULL DEFAULT GETDATE(),
+    TotalAmount dbo.MoneyType NOT NULL DEFAULT 0.00
+);
+GO
+
+CREATE NONCLUSTERED INDEX IX_Orders_CustomerDate
+    ON sales.Orders (CustomerID ASC, OrderDate DESC)
+    INCLUDE (Status, TotalAmount);
+GO
+
+CREATE NONCLUSTERED INDEX IX_Orders_ActivePending
+    ON sales.Orders (OrderDate DESC, CustomerID ASC)
+    WHERE (Status IN ('Pending', 'Processing'));
+GO
+
+CREATE NONCLUSTERED INDEX IX_Orders_DisabledLegacy
+    ON sales.Orders (OrderDate ASC)
+    WITH (FILLFACTOR = 80);
+GO
+
+ALTER INDEX IX_Orders_DisabledLegacy ON sales.Orders DISABLE;
+GO
+
+CREATE UNIQUE NONCLUSTERED INDEX UX_Customers_StateCode_Code
+    ON sales.Customers (StateCode ASC, CustomerCode ASC);
+GO
+
+CREATE NONCLUSTERED INDEX IX_Customers_ActiveCity
+    ON sales.Customers (City ASC)
+    INCLUDE (FirstName, LastName, Email)
+    WHERE (IsActive = 1);
+GO
+
+CREATE NONCLUSTERED INDEX IX_Products_CategoryPrice
+    ON inventory.Products (CategoryID ASC, BasePrice DESC)
+    INCLUDE (SKU, ProductName, IsActive);
+GO
+
+-- =======================================================================================
 -- 8. AUDIT & LOGGING SCHEMA
 -- =======================================================================================
 CREATE TABLE audit.ActivityLogs (
@@ -374,6 +450,38 @@ END;
 GO
 
 -- =======================================================================================
+CREATE TRIGGER inventory.trg_Products_DisabledAudit
+ON inventory.Products
+AFTER DELETE
+AS
+BEGIN
+    SET NOCOUNT ON;
+    INSERT INTO audit.ActivityLogs (EventType, EventDescription)
+    SELECT 'ProductDeleted', 'Product deleted: ' + ProductName
+    FROM deleted;
+END;
+GO
+
+DISABLE TRIGGER inventory.trg_Products_DisabledAudit ON inventory.Products;
+GO
+
+CREATE TRIGGER sales.trg_Orders_AuditActivity
+ON sales.Orders
+AFTER UPDATE, DELETE
+AS
+BEGIN
+    SET NOCOUNT ON;
+    INSERT INTO audit.ActivityLogs (EventType, EventDescription, UserID)
+    SELECT
+        CASE WHEN EXISTS (SELECT 1 FROM inserted) THEN 'OrderUpdated' ELSE 'OrderDeleted' END,
+        'OrderID=' + CAST(COALESCE(i.OrderID, d.OrderID) AS VARCHAR(20)) + ' Status=' + COALESCE(i.Status, d.Status),
+        COALESCE(i.CustomerID, d.CustomerID)
+    FROM deleted d
+    LEFT JOIN inserted i ON d.OrderID = i.OrderID;
+END;
+GO
+
+-- =======================================================================================
 -- 10. VIEWS (Standard, Recursive Hierarchy, and Schema-Bound Views)
 -- =======================================================================================
 CREATE VIEW sales.vw_ActiveCustomers
@@ -443,6 +551,20 @@ SELECT
     SUM(ISNULL(o.SubTotal, 0)) AS TotalRevenue
 FROM sales.Orders o
 GROUP BY YEAR(o.OrderDate), MONTH(o.OrderDate);
+GO
+
+-- =======================================================================================
+CREATE TRIGGER sales.trg_vw_ActiveCustomers_InsteadOfDelete
+ON sales.vw_ActiveCustomers
+INSTEAD OF DELETE
+AS
+BEGIN
+    SET NOCOUNT ON;
+    UPDATE c
+    SET c.IsActive = 0
+    FROM sales.Customers c
+    INNER JOIN deleted d ON c.CustomerID = d.CustomerID;
+END;
 GO
 
 -- =======================================================================================
@@ -714,10 +836,24 @@ GO
 
 
 -- =======================================================================================
+CREATE PROCEDURE reporting.sp_GetNextDailyBatch
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SELECT NEXT VALUE FOR sales.Seq_DailyBatchNumber AS NextBatchNumber;
+END;
+GO
+
+-- =======================================================================================
 -- 13. SYNONYMS
 -- =======================================================================================
 CREATE SYNONYM dbo.Syn_Customers FOR sales.Customers;
 CREATE SYNONYM dbo.Syn_Products FOR inventory.Products;
+CREATE SYNONYM sales.Syn_OrderSummaryView FOR sales.vw_OrderSummary;
+CREATE SYNONYM reporting.Syn_CalculateSalesTax FOR dbo.fn_CalculateSalesTax;
+CREATE SYNONYM reporting.Syn_DashboardSummary FOR dbo.sp_GetDashboardSummary;
+CREATE SYNONYM dbo.Syn_SeqInvoiceNumber FOR dbo.Seq_InvoiceNumber;
+CREATE SYNONYM reporting.Syn_SystemDatabases FOR [master].[sys].[databases];
 GO
 
 -- =======================================================================================
@@ -1005,10 +1141,44 @@ ALTER TABLE dbo.Exam_Body WITH CHECK CHECK CONSTRAINT ALL;
 ALTER TABLE dbo.Exam_Product WITH CHECK CHECK CONSTRAINT ALL;
 ALTER TABLE dbo.Exam_Session WITH CHECK CHECK CONSTRAINT ALL;
 
+-- 14.11 Seed Invoices (uses dbo.Seq_InvoiceNumber default constraint) & Exhaust Limited Sequence
+INSERT INTO sales.Invoices (OrderID, TotalAmount)
+SELECT TOP 3 OrderID, TotalAmount
+FROM sales.Orders
+ORDER BY OrderID ASC;
+
+DECLARE @Promo1 TINYINT = NEXT VALUE FOR inventory.Seq_LimitedPromoCode;
+DECLARE @Promo2 TINYINT = NEXT VALUE FOR inventory.Seq_LimitedPromoCode;
+GO
+
+SET ANSI_NULLS ON;
+SET QUOTED_IDENTIFIER ON;
+GO
+
+-- =======================================================================================
+-- 15. DATABASE-LEVEL DDL TRIGGER
+-- =======================================================================================
+CREATE TRIGGER trg_AuditSchemaDDL
+ON DATABASE
+FOR CREATE_TABLE, ALTER_TABLE, DROP_TABLE
+AS
+BEGIN
+    SET NOCOUNT ON;
+    INSERT INTO audit.ActivityLogs (EventType, EventDescription)
+    SELECT
+        'DDL_EVENT',
+        EVENTDATA().value('(/EVENT_INSTANCE/EventType)[1]', 'NVARCHAR(100)')
+        + ': '
+        + ISNULL(EVENTDATA().value('(/EVENT_INSTANCE/SchemaName)[1]', 'NVARCHAR(128)'), 'dbo')
+        + '.'
+        + ISNULL(EVENTDATA().value('(/EVENT_INSTANCE/ObjectName)[1]', 'NVARCHAR(128)'), 'unknown');
+END;
+GO
+
 PRINT '=======================================================================================';
 PRINT 'ExploreDB_Lite Feature-Centric Database Created & Populated Successfully!';
 PRINT 'Verified: All SQL Data Types, Images (PNG/JPEG), PDFs, Binary (128KB), RowVersion,';
-PRINT 'Multi-Schema, Views, Stored Procedures, Functions, Triggers, Sequences, 500 Orders,';
+PRINT 'Multi-Schema, Views, Indexes, Stored Procedures, Functions, Triggers, Synonyms, Sequences, 500 Orders,';
 PRINT 'and Circular Foreign Key Loops (dbo.Circular_*, dbo.Exam_* for Data Cleanup testing).';
 PRINT '=======================================================================================';
 GO

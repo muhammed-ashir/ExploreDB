@@ -538,8 +538,120 @@
                                         </button>
                                     </div>
                                 </div>
-                                <div class="text-muted small ms-auto">
-                                    Showing @FilteredIndexes.Count() of @Table.Indexes.Count indexes
+                                @{
+                                    var indexedCols = GetIndexedColumnOptions();
+                                    var filteredDropdownCols = string.IsNullOrWhiteSpace(IndexDropdownColumnSearch)
+                                        ? indexedCols
+                                        : indexedCols.Where(c => c.Name.Contains(IndexDropdownColumnSearch.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
+                                    var selectedColsLabel = SelectedIndexColumns.Count == 0
+                                        ? "Filter by columns"
+                                        : string.Join(", ", SelectedIndexColumns.OrderBy(c => c, StringComparer.OrdinalIgnoreCase));
+                                }
+                                <div class="ms-auto position-relative">
+                                    <div class="input-group shadow-sm flex-nowrap">
+                                        <button type="button"
+                                                class="btn d-flex align-items-center gap-2 text-start"
+                                                style="background-color: var(--app-input-bg); color: var(--app-input-text); border: 1px solid var(--app-input-border); min-width: 210px; max-width: 340px;"
+                                                title="@(SelectedIndexColumns.Count > 0 ? selectedColsLabel : "Filter indexes by column combination")"
+                                                @onclick="() => IsIndexColumnDropdownOpen = !IsIndexColumnDropdownOpen">
+                                            <i class="bi bi-funnel text-muted flex-shrink-0"></i>
+                                            <span class="text-truncate flex-grow-1 small">
+                                                @if (SelectedIndexColumns.Count == 0)
+                                                {
+                                                    <span class="text-muted">Filter by columns</span>
+                                                }
+                                                else
+                                                {
+                                                    <span>@selectedColsLabel</span>
+                                                }
+                                            </span>
+                                            @if (IndexKeysOnly)
+                                            {
+                                                <span class="badge bg-primary bg-opacity-25 text-info border border-info flex-shrink-0" style="font-size: 0.65rem;">Keys</span>
+                                            }
+                                            <i class="bi bi-chevron-down text-muted flex-shrink-0" style="font-size: 0.75rem;"></i>
+                                        </button>
+                                        @if (SelectedIndexColumns.Count > 0 || IndexKeysOnly)
+                                        {
+                                            <button type="button"
+                                                    class="btn btn-outline-secondary"
+                                                    style="background-color: var(--app-input-bg); color: var(--app-text-muted); border-color: var(--app-input-border);"
+                                                    title="Clear column filters"
+                                                    @onclick="ClearIndexColumnFilters">
+                                                <i class="bi bi-x-lg"></i>
+                                            </button>
+                                        }
+                                    </div>
+
+                                    @if (IsIndexColumnDropdownOpen)
+                                    {
+                                        <div class="position-fixed top-0 start-0 w-100 h-100" style="z-index: 1040;" @onclick="() => IsIndexColumnDropdownOpen = false"></div>
+                                        <div class="dropdown-menu show shadow-lg p-0 mt-1"
+                                             style="position: absolute; top: 100%; right: 0; min-width: 290px; max-width: 350px; z-index: 1050; background-color: var(--app-dropdown-bg); border: 1px solid var(--app-border); color: var(--app-text);"
+                                             @onclick:stopPropagation="true">
+                                            <div class="p-2 border-bottom d-flex flex-column gap-2" style="border-color: var(--app-border) !important;">
+                                                <div class="d-flex align-items-center justify-content-between px-1">
+                                                    <div class="form-check m-0">
+                                                        <input class="form-check-input cursor-pointer" type="checkbox" id="checkIndexKeysOnly" @bind="IndexKeysOnly" />
+                                                        <label class="form-check-label small cursor-pointer user-select-none" style="color: var(--app-text);" for="checkIndexKeysOnly"
+                                                               title="Match only B-tree key columns (exclude INCLUDE columns)">
+                                                            Keys only
+                                                        </label>
+                                                    </div>
+                                                    @if (SelectedIndexColumns.Count > 0 || IndexKeysOnly)
+                                                    {
+                                                        <button type="button" class="btn btn-link btn-sm p-0 text-decoration-none small" @onclick="ClearIndexColumnFilters">
+                                                            Clear
+                                                        </button>
+                                                    }
+                                                </div>
+                                                @if (indexedCols.Count > 5)
+                                                {
+                                                    <div class="input-group input-group-sm">
+                                                        <input type="text"
+                                                               class="form-control shadow-none @(!string.IsNullOrEmpty(IndexDropdownColumnSearch) ? "border-end-0" : "")"
+                                                               style="background-color: var(--app-input-bg); color: var(--app-input-text); border-color: var(--app-input-border);"
+                                                               placeholder="Search columns..."
+                                                               @bind="IndexDropdownColumnSearch"
+                                                               @bind:event="oninput" />
+                                                        @if (!string.IsNullOrEmpty(IndexDropdownColumnSearch))
+                                                        {
+                                                            <button type="button" class="btn btn-outline-secondary border-start-0"
+                                                                    style="background-color: var(--app-input-bg); color: var(--app-text-muted); border-color: var(--app-input-border);"
+                                                                    @onclick="() => IndexDropdownColumnSearch = string.Empty">
+                                                                <i class="bi bi-x-lg"></i>
+                                                            </button>
+                                                        }
+                                                    </div>
+                                                }
+                                            </div>
+
+                                            <div class="p-1 custom-scrollbar-light" style="max-height: 240px; overflow-y: auto; overscroll-behavior: contain;">
+                                                @if (filteredDropdownCols.Count == 0)
+                                                {
+                                                    <div class="p-3 text-muted small text-center">No matching columns.</div>
+                                                }
+                                                else
+                                                {
+                                                    @foreach (var opt in filteredDropdownCols)
+                                                    {
+                                                        var isChecked = SelectedIndexColumns.Contains(opt.Name);
+                                                        <label class="dropdown-item d-flex align-items-center justify-content-between gap-2 py-1 px-2 rounded cursor-pointer user-select-none"
+                                                               style="color: var(--app-text); @(opt.Count == 0 && !isChecked ? "opacity: 0.55;" : "")">
+                                                            <span class="d-flex align-items-center gap-2 overflow-hidden" style="min-width: 0;">
+                                                                <input type="checkbox"
+                                                                       class="form-check-input mt-0 cursor-pointer flex-shrink-0"
+                                                                       checked="@isChecked"
+                                                                       @onchange="() => ToggleIndexColumnSelection(opt.Name)" />
+                                                                <span class="font-monospace small text-truncate">@opt.Name</span>
+                                                            </span>
+                                                            <span class="badge fw-normal flex-shrink-0" style="background-color: var(--app-surface-secondary); color: var(--app-text-muted); border: 1px solid var(--app-border);">@opt.Count</span>
+                                                        </label>
+                                                    }
+                                                }
+                                            </div>
+                                        </div>
+                                    }
                                 </div>
                             </div>
 
@@ -551,89 +663,8 @@
                             }
                             else
                             {
-                                <div class="d-flex flex-column gap-3">
-                                    @foreach (var idx in FilteredIndexes)
-                                    {
-                                        var idxDdl = BuildCreateIndexScript(Table, idx);
-                                        var isIdxCopied = CopiedIndexName == idx.Name;
-                                        <div class="p-3 rounded" style="background-color: var(--app-surface-secondary); border: 1px solid var(--app-border); color: var(--app-text);">
-                                            <div class="d-flex flex-wrap justify-content-between align-items-start gap-2 mb-2">
-                                                <div class="d-flex flex-wrap align-items-center gap-2">
-                                                    <span class="fw-bold font-monospace" style="font-size: 1rem; color: var(--app-text);">@idx.Name</span>
-                                                    @if (idx.IsPrimaryKey)
-                                                    {
-                                                        <span class="badge bg-warning text-dark">PRIMARY KEY</span>
-                                                    }
-                                                    else if (idx.IsUniqueConstraint)
-                                                    {
-                                                        <span class="badge bg-info text-dark">UNIQUE CONSTRAINT</span>
-                                                    }
-                                                    else if (idx.IsUnique)
-                                                    {
-                                                        <span class="badge bg-info bg-opacity-25 text-info border border-info">UNIQUE</span>
-                                                    }
-                                                    <span class="badge font-monospace fw-normal" style="background-color: var(--app-surface); color: var(--app-text-muted); border: 1px solid var(--app-border);">@idx.TypeDesc</span>
-                                                    @if (idx.HasFilter)
-                                                    {
-                                                        <span class="badge bg-secondary bg-opacity-25 border border-secondary" style="color: var(--app-text);">FILTERED</span>
-                                                    }
-                                                    @if (idx.IsDisabled)
-                                                    {
-                                                        <span class="badge bg-danger bg-opacity-25 text-danger border border-danger">DISABLED</span>
-                                                    }
-                                                    @if (idx.FillFactor > 0)
-                                                    {
-                                                        <span class="badge fw-normal" style="background-color: var(--app-surface); color: var(--app-text-muted); border: 1px solid var(--app-border);">FILLFACTOR @(idx.FillFactor)%</span>
-                                                    }
-                                                </div>
-                                                <div class="d-flex align-items-center gap-2">
-                                                    <button type="button" class="btn btn-sm btn-outline-secondary d-flex align-items-center gap-1 @(isIdxCopied ? "btn-success text-white" : "")"
-                                                            @onclick="() => CopyIndexScript(idx.Name, idxDdl)" title="Copy index DDL script">
-                                                        <i class="bi @(isIdxCopied ? "bi-check2" : "bi-clipboard")"></i> @(isIdxCopied ? "Copied" : "Copy DDL")
-                                                    </button>
-                                                    <button type="button" class="btn btn-sm btn-outline-secondary d-flex align-items-center gap-1"
-                                                            @onclick="@(() => LoadAndRunQuery(idxDdl, $"{idx.Name}.sql"))" title="Open index DDL in Query Runner">
-                                                        <i class="bi bi-box-arrow-up-right"></i> Editor
-                                                    </button>
-                                                </div>
-                                            </div>
-
-                                            @if (idx.KeyColumns.Count > 0)
-                                            {
-                                                <div class="d-flex flex-wrap align-items-center gap-2 mt-2">
-                                                    <span class="text-muted small fw-bold" style="min-width: 72px;">Keys:</span>
-                                                    @foreach (var col in idx.KeyColumns)
-                                                    {
-                                                        <span class="badge font-monospace fw-normal" style="background-color: var(--app-surface); color: var(--app-text); border: 1px solid var(--app-border);">
-                                                            @col.Name <span class="text-muted ms-1">@(col.IsDescending ? "DESC" : "ASC")</span>
-                                                        </span>
-                                                    }
-                                                </div>
-                                            }
-
-                                            @if (idx.IncludedColumns.Count > 0)
-                                            {
-                                                <div class="d-flex flex-wrap align-items-center gap-2 mt-2">
-                                                    <span class="text-muted small fw-bold" style="min-width: 72px;">Include:</span>
-                                                    @foreach (var col in idx.IncludedColumns)
-                                                    {
-                                                        <span class="badge bg-secondary bg-opacity-25 border border-secondary font-monospace fw-normal" style="color: var(--app-text);">
-                                                            @col.Name
-                                                        </span>
-                                                    }
-                                                </div>
-                                            }
-
-                                            @if (idx.HasFilter && !string.IsNullOrEmpty(idx.FilterDefinition))
-                                            {
-                                                <div class="d-flex flex-wrap align-items-center gap-2 mt-2">
-                                                    <span class="text-muted small fw-bold" style="min-width: 72px;">Filter:</span>
-                                                    <code class="small px-2 py-1 rounded">@idx.FilterDefinition</code>
-                                                </div>
-                                            }
-                                        </div>
-                                    }
-                                </div>
+                                var combinedDdl = BuildCombinedIndexScript(Table, FilteredIndexes);
+                                <pre class="query-preview mb-0 custom-scrollbar-light" style="max-height: 600px; overflow-y: auto; font-size: 0.85em;">@combinedDdl</pre>
                             }
                         </div>
                     </div>
@@ -1067,7 +1098,48 @@
     private bool IndexSearchCaseSensitive = false;
     private bool IndexSearchMatchWholeWord = false;
     private bool IndexSearchExactMatch = false;
-    private string? CopiedIndexName;
+    private bool IsIndexColumnDropdownOpen = false;
+    private bool IndexKeysOnly = false;
+    private string IndexDropdownColumnSearch = string.Empty;
+    private HashSet<string> SelectedIndexColumns = new(StringComparer.OrdinalIgnoreCase);
+
+    private sealed record IndexedColumnOption(string Name, int Count);
+
+    private List<IndexedColumnOption> GetIndexedColumnOptions()
+    {
+        if (Table == null || Table.Indexes.Count == 0) return new();
+
+        var allColNames = Table.Indexes
+            .SelectMany(idx => idx.Columns.Select(c => c.Name))
+            .Where(n => !string.IsNullOrWhiteSpace(n))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(n => n, StringComparer.OrdinalIgnoreCase);
+
+        var options = new List<IndexedColumnOption>();
+        foreach (var colName in allColNames)
+        {
+            int count = Table.Indexes.Count(idx =>
+                (IndexKeysOnly ? idx.KeyColumns : idx.Columns)
+                .Any(c => string.Equals(c.Name, colName, StringComparison.OrdinalIgnoreCase)));
+            options.Add(new IndexedColumnOption(colName, count));
+        }
+        return options;
+    }
+
+    private void ToggleIndexColumnSelection(string colName)
+    {
+        if (!SelectedIndexColumns.Add(colName))
+        {
+            SelectedIndexColumns.Remove(colName);
+        }
+    }
+
+    private void ClearIndexColumnFilters()
+    {
+        SelectedIndexColumns.Clear();
+        IndexKeysOnly = false;
+        IndexDropdownColumnSearch = string.Empty;
+    }
 
     private string UsedBySearchTerm = string.Empty;
     private bool UsedBySearchCaseSensitive = false;
@@ -1083,11 +1155,28 @@
         get
         {
             if (Table == null) return Array.Empty<TableIndexInfo>();
-            if (string.IsNullOrWhiteSpace(IndexSearchTerm)) return Table.Indexes;
 
-            return Table.Indexes.Where(idx =>
-                SchemaObjectSearchHelper.Matches(idx.Name, null, IndexSearchTerm, IndexSearchCaseSensitive, IndexSearchMatchWholeWord, IndexSearchExactMatch) ||
-                idx.Columns.Any(c => SchemaObjectSearchHelper.Matches(c.Name, null, IndexSearchTerm, IndexSearchCaseSensitive, IndexSearchMatchWholeWord, IndexSearchExactMatch)));
+            IEnumerable<TableIndexInfo> query = Table.Indexes;
+
+            if (SelectedIndexColumns.Count > 0)
+            {
+                query = query.Where(idx =>
+                {
+                    var cols = IndexKeysOnly ? idx.KeyColumns : idx.Columns;
+                    return SelectedIndexColumns.All(selected =>
+                        cols.Any(c => string.Equals(c.Name, selected, StringComparison.OrdinalIgnoreCase)));
+                });
+            }
+
+            if (!string.IsNullOrWhiteSpace(IndexSearchTerm))
+            {
+                query = query.Where(idx =>
+                    SchemaObjectSearchHelper.Matches(idx.Name, null, IndexSearchTerm, IndexSearchCaseSensitive, IndexSearchMatchWholeWord, IndexSearchExactMatch) ||
+                    (IndexKeysOnly ? idx.KeyColumns : idx.Columns).Any(c =>
+                        SchemaObjectSearchHelper.Matches(c.Name, null, IndexSearchTerm, IndexSearchCaseSensitive, IndexSearchMatchWholeWord, IndexSearchExactMatch)));
+            }
+
+            return query;
         }
     }
 
@@ -1192,7 +1281,10 @@
         RelationshipSearchTerm = string.Empty;
         UsedBySearchTerm = string.Empty;
         IndexSearchTerm = string.Empty;
-        CopiedIndexName = null;
+        IsIndexColumnDropdownOpen = false;
+        IndexKeysOnly = false;
+        IndexDropdownColumnSearch = string.Empty;
+        SelectedIndexColumns.Clear();
 
         if (_schemaTabCache.TryGetValue(decoded, out var savedTab))
             ActiveTab = savedTab;
@@ -1247,6 +1339,10 @@
         {
             IsDefinitionExpanded = false;
         }
+        if (tab != "Indexes")
+        {
+            IsIndexColumnDropdownOpen = false;
+        }
         if (tab == "Definition" && Table != null && !Table.IsDefinitionLoaded && !IsDefinitionLoading)
         {
             IsDefinitionLoading = true;
@@ -1265,17 +1361,11 @@
         }
     }
 
-    private async Task CopyIndexScript(string indexName, string ddl)
+    private static string BuildCombinedIndexScript(TableInfo table, IEnumerable<TableIndexInfo> indexes)
     {
-        if (string.IsNullOrEmpty(ddl)) return;
-        await JS.InvokeVoidAsync("navigator.clipboard.writeText", ddl);
-        CopiedIndexName = indexName;
-        StateHasChanged();
-        await Task.Delay(1500);
-        if (CopiedIndexName == indexName)
-        {
-            CopiedIndexName = null;
-        }
+        var nl = System.Environment.NewLine;
+        var divider = $"{nl}{nl}------------------------------------------------------------{nl}{nl}";
+        return string.Join(divider, indexes.Select(idx => BuildCreateIndexScript(table, idx)));
     }
 
     private static string BuildCreateIndexScript(TableInfo table, TableIndexInfo idx)
@@ -1285,52 +1375,53 @@
         var tableRef = $"[{table.Schema}].[{table.Name}]";
         var sb = new System.Text.StringBuilder();
 
-        if (idx.IsDisabled)
-        {
-            sb.AppendLine("-- NOTE: This index is currently DISABLED.");
-        }
-
         if (idx.IsPrimaryKey)
         {
-            sb.Append($"ALTER TABLE {tableRef} ADD CONSTRAINT [{idx.Name}] PRIMARY KEY {idx.TypeDesc} ({keyCols})");
+            sb.AppendLine($"ALTER TABLE {tableRef} ADD CONSTRAINT [{idx.Name}]");
+            sb.Append($"    PRIMARY KEY {idx.TypeDesc} ({keyCols})");
         }
         else if (idx.IsUniqueConstraint)
         {
-            sb.Append($"ALTER TABLE {tableRef} ADD CONSTRAINT [{idx.Name}] UNIQUE {idx.TypeDesc} ({keyCols})");
+            sb.AppendLine($"ALTER TABLE {tableRef} ADD CONSTRAINT [{idx.Name}]");
+            sb.Append($"    UNIQUE {idx.TypeDesc} ({keyCols})");
         }
         else
         {
             var uniqueStr = idx.IsUnique ? "UNIQUE " : "";
+            sb.AppendLine($"CREATE {uniqueStr}{idx.TypeDesc} INDEX [{idx.Name}]");
             if (idx.KeyColumns.Count > 0)
             {
-                sb.Append($"CREATE {uniqueStr}{idx.TypeDesc} INDEX [{idx.Name}] ON {tableRef} ({keyCols})");
+                sb.Append($"    ON {tableRef} ({keyCols})");
             }
             else
             {
-                sb.Append($"CREATE {uniqueStr}{idx.TypeDesc} INDEX [{idx.Name}] ON {tableRef}");
+                sb.Append($"    ON {tableRef}");
             }
 
             if (idx.IncludedColumns.Count > 0)
             {
-                sb.Append($" INCLUDE ({incCols})");
+                sb.AppendLine();
+                sb.Append($"    INCLUDE ({incCols})");
             }
 
             if (idx.HasFilter && !string.IsNullOrEmpty(idx.FilterDefinition))
             {
-                sb.Append($" WHERE {idx.FilterDefinition}");
+                sb.AppendLine();
+                sb.Append($"    WHERE {idx.FilterDefinition}");
             }
         }
 
         if (idx.FillFactor > 0)
         {
-            sb.Append($" WITH (FILLFACTOR = {idx.FillFactor})");
+            sb.AppendLine();
+            sb.Append($"    WITH (FILLFACTOR = {idx.FillFactor})");
         }
 
         sb.Append(';');
         if (idx.IsDisabled)
         {
             sb.AppendLine();
-            sb.Append($"-- ALTER INDEX [{idx.Name}] ON {tableRef} REBUILD;");
+            sb.Append($"ALTER INDEX [{idx.Name}] ON {tableRef} DISABLE;");
         }
         return sb.ToString();
     }

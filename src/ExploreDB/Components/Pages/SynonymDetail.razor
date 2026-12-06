@@ -31,17 +31,13 @@
                         <h5 class="mb-0 fw-bold text-wrap d-flex align-items-center gap-2" style="color: var(--app-text); letter-spacing: 0.5px; word-break: break-word;">
                             @Synonym.Name
                             <span class="badge object-badge-alias-type fw-normal align-middle" style="font-size: 0.45em; padding: 0.35em 0.6em;">SYNONYM</span>
-                            @if (Synonym.IsCrossDatabase)
-                            {
-                                <span class="badge bg-warning bg-opacity-25 text-warning border border-warning fw-normal align-middle" style="font-size: 0.45em; padding: 0.35em 0.6em;">CROSS-DB</span>
-                            }
                             @if (!IsPopout)
                             {
                                 <button class="btn btn-sm btn-outline-secondary border-0 ms-2" style="padding: 2px 6px;" title="Pop Out" @onclick="PopOutSchema"><i class="bi bi-box-arrow-up-right popout-icon"></i></button>
                             }
                         </h5>
-                        <small class="text-muted fw-bold" style="font-size: 0.7em; letter-spacing: 1px; margin-top: 2px;">
-                            SCHEMA: <span class="text-lowercase">@Synonym.Schema</span>
+                        <small class="text-muted font-monospace" style="font-size: 0.74em; margin-top: 2px;">
+                            FOR @Synonym.BaseObjectName
                         </small>
                     </div>
                 </div>
@@ -76,13 +72,19 @@
             @if (ActiveTab == "Overview")
             {
                 var resolvedTarget = ResolveLocalTarget(Synonym);
+                var targetObjectDisplay = !string.IsNullOrEmpty(Synonym.TargetObject)
+                    ? $"[{(!string.IsNullOrEmpty(Synonym.TargetSchema) ? Synonym.TargetSchema : "dbo")}].[{Synonym.TargetObject}]"
+                    : Synonym.BaseObjectName;
                 <div class="card glass-card" style="color: var(--app-text);">
                     <div class="card-body">
-                        <div class="row py-2">
-                            <div class="col-md-3 text-muted fw-bold">Base Object Name</div>
-                            <div class="col-md-9 font-monospace">@Synonym.BaseObjectName</div>
-                        </div>
-                        <hr style="border-color: var(--app-border);" />
+                        @if (Synonym.IsCrossDatabase)
+                        {
+                            <div class="row py-2">
+                                <div class="col-md-3 text-muted fw-bold">Scope</div>
+                                <div class="col-md-9">@(!string.IsNullOrEmpty(Synonym.TargetServer) ? "Cross-Database (Linked Server)" : "Cross-Database")</div>
+                            </div>
+                            <hr style="border-color: var(--app-border);" />
+                        }
                         @if (!string.IsNullOrEmpty(Synonym.TargetServer))
                         {
                             <div class="row py-2">
@@ -91,35 +93,28 @@
                             </div>
                             <hr style="border-color: var(--app-border);" />
                         }
-                        <div class="row py-2">
-                            <div class="col-md-3 text-muted fw-bold">Target Database</div>
-                            <div class="col-md-9 font-monospace">@(!string.IsNullOrEmpty(Synonym.TargetDatabase) ? Synonym.TargetDatabase : SchemaService.ActiveDatabase)</div>
-                        </div>
-                        <hr style="border-color: var(--app-border);" />
-                        <div class="row py-2">
-                            <div class="col-md-3 text-muted fw-bold">Target Schema</div>
-                            <div class="col-md-9 font-monospace">@(!string.IsNullOrEmpty(Synonym.TargetSchema) ? Synonym.TargetSchema : "dbo")</div>
-                        </div>
-                        <hr style="border-color: var(--app-border);" />
+                        @if (!string.IsNullOrEmpty(Synonym.TargetDatabase))
+                        {
+                            <div class="row py-2">
+                                <div class="col-md-3 text-muted fw-bold">Target Database</div>
+                                <div class="col-md-9 font-monospace">@Synonym.TargetDatabase</div>
+                            </div>
+                            <hr style="border-color: var(--app-border);" />
+                        }
                         <div class="row py-2 align-items-center">
                             <div class="col-md-3 text-muted fw-bold">Target Object</div>
                             <div class="col-md-9">
                                 @if (resolvedTarget != null)
                                 {
                                     <a href="@resolvedTarget.Value.Link" class="text-decoration-none d-inline-flex align-items-center gap-2 fw-bold" style="color: var(--primary-color);">
-                                        <span class="font-monospace">@Synonym.TargetObject</span>
+                                        <span class="font-monospace">@targetObjectDisplay</span>
                                         <span class="badge bg-secondary bg-opacity-25 border border-secondary" style="font-size: 0.72rem; color: var(--app-text);">@resolvedTarget.Value.Kind</span>
-                                        <i class="bi bi-arrow-right-short"></i>
                                     </a>
                                 }
                                 else
                                 {
-                                    <span class="font-monospace">@(Synonym.TargetObject ?? Synonym.BaseObjectName)</span>
-                                    @if (Synonym.IsCrossDatabase)
-                                    {
-                                        <span class="text-muted small ms-2">(External server or database target)</span>
-                                    }
-                                    else
+                                    <span class="font-monospace">@targetObjectDisplay</span>
+                                    @if (!Synonym.IsCrossDatabase)
                                     {
                                         <span class="text-muted small ms-2">(Object not found in current database schema)</span>
                                     }
