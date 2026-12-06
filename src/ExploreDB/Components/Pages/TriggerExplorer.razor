@@ -122,10 +122,9 @@ else
                 var targetTooltip = tr.ParentClass == "DDL"
                     ? "Database (DDL)"
                     : $"{tr.ParentFullName} ({tr.ParentType})";
-                var eventsDisplay = tr.Events.Count > 0 ? string.Join(", ", tr.Events) : tr.TimingLabel;
                 <div class="col-12 col-xl-6 mb-3">
                     <a href="trigger/@Uri.EscapeDataString(tr.FullName)" class="text-decoration-none"
-                       data-bs-tooltip="true" data-bs-html="true" data-bs-title="<b>Type:</b> @tr.TimingLabel Trigger (@tr.ParentClass)<br/><b>Target:</b> @targetTooltip<br/><b>Events:</b> @eventsDisplay<br/><b>Status:</b> @(tr.IsDisabled ? "Disabled" : "Enabled")" data-bs-placement="bottom">
+                       data-bs-tooltip="true" data-bs-html="true" data-bs-title="<b>Type:</b> @tr.TimingLabel Trigger (@tr.ParentClass)<br/><b>Target:</b> @targetTooltip<br/><b>Status:</b> @(tr.IsDisabled ? "Disabled" : "Enabled")" data-bs-placement="bottom">
                         <div class="card glass-card node-card h-100 py-3 px-4 d-flex flex-row align-items-center justify-content-between transition-transform hover-scale">
                             <div class="d-flex align-items-center gap-3 overflow-hidden w-100">
                                 <div class="fs-3 d-flex align-items-center justify-content-center flex-shrink-0 @(tr.IsDisabled ? "text-danger opacity-75" : "text-warning")" style="width: 40px;">
