@@ -2337,3 +2337,54 @@ html .monaco-editor .suggest-widget .monaco-list .monaco-list-row > .contents > 
 .shortcut-row:hover {
     background-color: var(--app-surface-secondary);
 }
+
+/* Learning Hub VS Code / SSMS Dark+ T-SQL Syntax Highlighting */
+.learning-sql-dark {
+    background-color: #141619 !important;
+    color: #d4d4d4 !important;
+    border: 1px solid rgba(255, 255, 255, 0.12) !important;
+    font-family: 'Cascadia Code', Consolas, 'Courier New', monospace !important;
+    font-size: 0.9rem;
+    line-height: 1.55;
+    tab-size: 4;
+}
+
+.learning-sql-dark code {
+    color: #d4d4d4 !important;
+    background: transparent !important;
+    padding: 0 !important;
+    border-radius: 0 !important;
+    font-size: inherit !important;
+    font-family: inherit !important;
+}
+
+.learning-sql-dark .sql-keyword {
+    color: #569cd6;
+    font-weight: 600;
+}
+
+.learning-sql-dark .sql-control {
+    color: #c586c0;
+    font-weight: 600;
+}
+
+.learning-sql-dark .sql-function {
+    color: #dcdcaa;
+}
+
+.learning-sql-dark .sql-string {
+    color: #ce9178;
+}
+
+.learning-sql-dark .sql-comment {
+    color: #6a9955;
+    font-style: italic;
+}
+
+.learning-sql-dark .sql-number {
+    color: #b5cea8;
+}
+
+.learning-sql-dark .sql-variable {
+    color: #9cdcfe;
+}

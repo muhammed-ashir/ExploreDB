@@ -1,5 +1,7 @@
 @page "/learning"
 @using ExploreDB.Services
+@using ExploreDB.Services.Learning
+@inject IJSRuntime JS
 
 <div class="container-fluid h-100 d-flex flex-column pb-5">
     @if (string.IsNullOrEmpty(ActiveTopicId))
@@ -9,14 +11,24 @@
                 <h2 class="fw-bold mb-0">Learning Hub</h2>
             </div>
         </div>
+
         <div class="mb-4 d-flex justify-content-start">
-            <div class="input-group shadow-sm w-50">
+            <div class="input-group shadow-sm w-50" style="min-width: 320px;">
                 <input type="text"
                        class="form-control shadow-none"
                        style="background-color: var(--app-input-bg); color: var(--app-input-text); border-color: var(--app-input-border);"
-                       placeholder="Search topics..."
+                       placeholder="Search topics, keywords, or SQL concepts..."
                        @bind="SearchTerm"
                        @bind:event="oninput" />
+                @if (!string.IsNullOrEmpty(SearchTerm))
+                {
+                    <button class="btn btn-outline-secondary px-3"
+                            style="border-color: var(--app-input-border); background-color: var(--app-input-bg); color: var(--app-text-muted);"
+                            title="Clear search"
+                            @onclick="() => SearchTerm = string.Empty">
+                        <i class="bi bi-x-lg"></i>
+                    </button>
+                }
                 <button class="btn @(SearchCaseSensitive ? "btn-primary text-white" : "btn-outline-secondary") px-3" style="z-index: 0; border-color: var(--app-input-border); @(SearchCaseSensitive ? "" : "background-color: var(--app-input-bg); color: var(--app-text-muted);")" title="Match Case" @onclick="() => SearchCaseSensitive = !SearchCaseSensitive">
                     <span style="font-family: Georgia, serif; font-weight: bold; font-size: 0.9em; letter-spacing: 0.5px;">Aa</span>
                 </button>
@@ -28,8 +40,8 @@
                 </button>
             </div>
         </div>
-        
-        <div class="row g-3 flex-grow-1 align-content-start">
+
+        <div class="row g-3 flex-grow-1 overflow-auto custom-scrollbar-light align-content-start pe-2">
             @if (!FilteredTopics.Any())
             {
                 <div class="col-12">
@@ -41,15 +53,11 @@
                 @foreach (var topic in FilteredTopics)
                 {
                     <div class="col-12 col-xl-6">
-                        <div class="card glass-card node-card py-3 px-4 d-flex flex-row align-items-center justify-content-between transition-transform hover-scale" style="cursor: pointer;" @onclick='() => SetTopic(topic.Id)'>
-                            <div class="d-flex align-items-center gap-3 overflow-hidden">
-                                <div class="@topic.ColorClass fs-3 d-flex align-items-center justify-content-center" style="width: 40px;">
-                                    <i class="bi @topic.Icon"></i>
-                                </div>
-                                <div class="overflow-hidden" style="min-width: 0;">
-                                    <div class="text-secondary small fw-bold text-uppercase mb-1" style="font-size: 0.7rem; letter-spacing: 1px;">@topic.Category</div>
-                                    <h6 class="mb-0 fw-bold text-wrap" style="letter-spacing: 0.5px; word-break: break-word; color: var(--app-text);">@topic.Title</h6>
-                                </div>
+                        <div class="card glass-card node-card h-100 py-3 px-4 d-flex flex-column justify-content-start transition-transform hover-scale" style="cursor: pointer;" @onclick='() => SetTopic(topic.Id)'>
+                            <div class="overflow-hidden w-100" style="min-width: 0;">
+                                <div class="text-secondary small fw-bold text-uppercase mb-1" style="font-size: 0.7rem; letter-spacing: 1px;">@topic.Category</div>
+                                <h6 class="mb-1 fw-bold text-wrap" style="letter-spacing: 0.4px; word-break: break-word; color: var(--app-text);">@topic.Title</h6>
+                                <p class="text-secondary small mb-0 text-wrap" style="line-height: 1.45;">@topic.Summary</p>
                             </div>
                         </div>
                     </div>
@@ -60,23 +68,369 @@
     else
     {
         var activeTopic = AllTopics.FirstOrDefault(t => t.Id == ActiveTopicId);
-        
-        <div class="mt-4 flex-grow-1 overflow-auto custom-scrollbar-light pe-3">
-            <button class="btn btn-outline-secondary btn-sm mb-4" style="color: var(--app-text); border-color: var(--app-border);" @onclick='() => SetTopic("")'>
-                <i class="bi bi-arrow-left me-2"></i> Back to Topics
-            </button>
-            
+        var currentIndex = activeTopic != null ? AllTopics.FindIndex(t => t.Id == activeTopic.Id) : -1;
+        var prevTopic = currentIndex > 0 ? AllTopics[currentIndex - 1] : null;
+        var nextTopic = currentIndex >= 0 && currentIndex < AllTopics.Count - 1 ? AllTopics[currentIndex + 1] : null;
+
+        <div id="learning-detail-scroll" class="mt-3 flex-grow-1 overflow-auto custom-scrollbar-light pe-3 pb-5">
+            <div class="d-flex flex-wrap align-items-center justify-content-between gap-2 mb-4">
+                <button class="btn btn-outline-secondary btn-sm" style="color: var(--app-text); border-color: var(--app-border);" @onclick='() => SetTopic("")'>
+                    <i class="bi bi-arrow-left me-2"></i> Back to Topics
+                </button>
+                <div class="d-flex align-items-center gap-2">
+                    @if (prevTopic != null)
+                    {
+                        <button class="btn btn-outline-secondary btn-sm" style="color: var(--app-text); border-color: var(--app-border);" title="@prevTopic.Title" @onclick='() => SetTopic(prevTopic.Id)'>
+                            <i class="bi bi-chevron-left me-1"></i> Previous
+                        </button>
+                    }
+                    @if (nextTopic != null)
+                    {
+                        <button class="btn btn-outline-secondary btn-sm" style="color: var(--app-text); border-color: var(--app-border);" title="@nextTopic.Title" @onclick='() => SetTopic(nextTopic.Id)'>
+                            Next <i class="bi bi-chevron-right ms-1"></i>
+                        </button>
+                    }
+                </div>
+            </div>
+
             @if (activeTopic != null)
             {
-                <div class="mb-4">
-                    <div class="mb-2">
-                        <h2 class="fw-bold mb-0">@activeTopic.Title</h2>
+                <!-- Topic Header -->
+                <div class="mb-4 pb-3 border-bottom border-secondary border-opacity-25">
+                    <div class="text-secondary small fw-bold text-uppercase mb-2" style="letter-spacing: 1px;">@activeTopic.Category</div>
+                    <h2 class="fw-bold mb-2">@activeTopic.Title</h2>
+                    <p class="text-secondary mb-3" style="font-size: 1.05rem;">@activeTopic.Summary</p>
+
+                    <!-- Quick Jump Pills -->
+                    <div class="d-flex flex-wrap gap-2">
+                        <button class="btn btn-sm btn-outline-secondary rounded-pill px-3" @onclick='() => ScrollToSectionAsync("sec-overview")'>Overview</button>
+                        @if (activeTopic.SyntaxBlocks.Count > 0)
+                        {
+                            <button class="btn btn-sm btn-outline-secondary rounded-pill px-3" @onclick='() => ScrollToSectionAsync("sec-syntax")'>Syntax</button>
+                        }
+                        @if (activeTopic.SampleTables.Count > 0)
+                        {
+                            <button class="btn btn-sm btn-outline-secondary rounded-pill px-3" @onclick='() => ScrollToSectionAsync("sec-schema")'>Sample Data</button>
+                        }
+                        @if (activeTopic.Examples.Count > 0)
+                        {
+                            <button class="btn btn-sm btn-outline-secondary rounded-pill px-3" @onclick='() => ScrollToSectionAsync("sec-examples")'>Examples</button>
+                        }
+                        @if (activeTopic.Pitfalls.Count > 0)
+                        {
+                            <button class="btn btn-sm btn-outline-secondary rounded-pill px-3" @onclick='() => ScrollToSectionAsync("sec-pitfalls")'>Pitfalls</button>
+                        }
+                        @if (activeTopic.PerformanceNotes.Count > 0)
+                        {
+                            <button class="btn btn-sm btn-outline-secondary rounded-pill px-3" @onclick='() => ScrollToSectionAsync("sec-perf")'>Performance</button>
+                        }
+                        @if (activeTopic.CheatSheet != null)
+                        {
+                            <button class="btn btn-sm btn-outline-secondary rounded-pill px-3" @onclick='() => ScrollToSectionAsync("sec-cheatsheet")'>Cheat Sheet</button>
+                        }
+                        @if (activeTopic.Quiz.Count > 0)
+                        {
+                            <button class="btn btn-sm btn-outline-secondary rounded-pill px-3" @onclick='() => ScrollToSectionAsync("sec-quiz")'>Knowledge Check</button>
+                        }
                     </div>
-                    <div class="text-secondary small fw-bold text-uppercase" style="letter-spacing: 1px;">@activeTopic.Category</div>
                 </div>
 
-                <div class="topic-content">
-                    @((MarkupString)activeTopic.ContentHtml)
+                <div class="topic-content d-flex flex-column gap-4">
+                    <!-- Overview & Key Takeaways -->
+                    <section id="sec-overview" class="card bg-dark bg-opacity-50 border border-secondary border-opacity-25 p-4 rounded-3">
+                        <h5 class="fw-bold mb-3 @activeTopic.ColorClass">Concept</h5>
+                        <div class="text-light lh-lg" style="font-size: 1.02rem;">
+                            @foreach (var para in activeTopic.OverviewParagraphs)
+                            {
+                                <p class="mb-3">@para</p>
+                            }
+                            @if (activeTopic.KeyTakeaways.Count > 0)
+                            {
+                                <div class="mt-3 p-3 rounded bg-black bg-opacity-50 border-start border-4 border-primary">
+                                    <div class="fw-bold text-primary small text-uppercase mb-2" style="letter-spacing: 0.8px;">Key Takeaways</div>
+                                    <ul class="mb-0 ps-3">
+                                        @foreach (var point in activeTopic.KeyTakeaways)
+                                        {
+                                            <li class="mb-1">@point</li>
+                                        }
+                                    </ul>
+                                </div>
+                            }
+                        </div>
+                    </section>
+
+                    <!-- Syntax Breakdown -->
+                    @if (activeTopic.SyntaxBlocks.Count > 0)
+                    {
+                        <section id="sec-syntax" class="card bg-dark bg-opacity-50 border border-secondary border-opacity-25 p-4 rounded-3">
+                            <h5 class="fw-bold mb-3 text-info">Syntax &amp; Breakdown</h5>
+                            @for (int sIdx = 0; sIdx < activeTopic.SyntaxBlocks.Count; sIdx++)
+                            {
+                                var sb = activeTopic.SyntaxBlocks[sIdx];
+                                <div class="@(sIdx > 0 ? "mt-4 pt-3 border-top border-secondary border-opacity-25" : "")">
+                                    <div class="fw-semibold text-light mb-2">@sb.Title</div>
+                                    @RenderCodeBlock(sb.Syntax)
+                                    @if (sb.Clauses.Count > 0)
+                                    {
+                                        <div class="mt-3 d-flex flex-column gap-2">
+                                            @foreach (var clause in sb.Clauses)
+                                            {
+                                                <div class="p-2 px-3 rounded bg-black bg-opacity-40 border border-secondary border-opacity-25">
+                                                    <code class="text-info fw-bold me-2">@clause.Clause</code>
+                                                    <span class="text-light small">@clause.Description</span>
+                                                </div>
+                                            }
+                                        </div>
+                                    }
+                                </div>
+                            }
+                        </section>
+                    }
+
+                    <!-- Sample Input Tables -->
+                    @if (activeTopic.SampleTables.Count > 0)
+                    {
+                        <section id="sec-schema" class="card bg-dark bg-opacity-50 border border-secondary border-opacity-25 p-4 rounded-3">
+                            <h5 class="fw-bold mb-3 text-secondary">Sample Data Reference</h5>
+                            <div class="row g-3">
+                                @foreach (var tbl in activeTopic.SampleTables)
+                                {
+                                    <div class="col-12 col-lg-6">
+                                        @RenderSampleTable(tbl)
+                                    </div>
+                                }
+                            </div>
+                        </section>
+                    }
+
+                    <!-- Worked Examples -->
+                    @if (activeTopic.Examples.Count > 0)
+                    {
+                        <section id="sec-examples" class="d-flex flex-column gap-3">
+                            <h5 class="fw-bold mb-0 @activeTopic.ColorClass">Worked Examples</h5>
+                            @for (int eIdx = 0; eIdx < activeTopic.Examples.Count; eIdx++)
+                            {
+                                var ex = activeTopic.Examples[eIdx];
+
+                                <div class="card bg-dark bg-opacity-50 border border-secondary border-opacity-25 p-4 rounded-3">
+                                    <h6 class="fw-bold mb-2 text-light">@ex.Title</h6>
+                                    <p class="text-secondary small mb-3">@ex.Description</p>
+
+                                    @RenderCodeBlock(ex.Sql)
+
+                                    @if (ex.Walkthrough.Count > 0)
+                                    {
+                                        <div class="mt-3">
+                                            <div class="small fw-bold text-secondary text-uppercase mb-2" style="letter-spacing: 0.7px;">Step-by-Step Walkthrough</div>
+                                            <ol class="mb-0 ps-3 text-light small lh-lg">
+                                                @foreach (var step in ex.Walkthrough)
+                                                {
+                                                    <li>@step</li>
+                                                }
+                                            </ol>
+                                        </div>
+                                    }
+
+                                    @if (ex.ExpectedOutput != null)
+                                    {
+                                        <div class="mt-3">
+                                            @RenderSampleTable(ex.ExpectedOutput, isOutput: true)
+                                        </div>
+                                    }
+                                </div>
+                            }
+                        </section>
+                    }
+
+                    <!-- Common Pitfalls -->
+                    @if (activeTopic.Pitfalls.Count > 0)
+                    {
+                        <section id="sec-pitfalls" class="d-flex flex-column gap-3">
+                            <h5 class="fw-bold mb-0 text-danger">Common Pitfalls &amp; Anti-Patterns</h5>
+                            @for (int pIdx = 0; pIdx < activeTopic.Pitfalls.Count; pIdx++)
+                            {
+                                var pitfall = activeTopic.Pitfalls[pIdx];
+                                <div class="card bg-dark bg-opacity-50 border border-danger border-opacity-25 p-4 rounded-3">
+                                    <h6 class="fw-bold text-danger mb-2">@pitfall.Title</h6>
+                                    <p class="text-light small mb-3 lh-base">@pitfall.Explanation</p>
+                                    <div class="row g-3">
+                                        <div class="col-12 col-xl-6">
+                                            <div class="small fw-bold text-danger mb-2">Avoid This</div>
+                                            @RenderCodeBlock(pitfall.AvoidSql)
+                                        </div>
+                                        <div class="col-12 col-xl-6">
+                                            <div class="small fw-bold text-success mb-2">Prefer This</div>
+                                            @RenderCodeBlock(pitfall.PreferSql)
+                                        </div>
+                                    </div>
+                                </div>
+                            }
+                        </section>
+                    }
+
+                    <!-- Performance Notes -->
+                    @if (activeTopic.PerformanceNotes.Count > 0)
+                    {
+                        <section id="sec-perf" class="card bg-dark bg-opacity-50 border border-secondary border-opacity-25 p-4 rounded-3">
+                            <h5 class="fw-bold mb-3 text-warning">Performance &amp; Execution Notes</h5>
+                            <ul class="text-light lh-lg mb-0 ps-3">
+                                @foreach (var note in activeTopic.PerformanceNotes)
+                                {
+                                    <li class="mb-2">@note</li>
+                                }
+                            </ul>
+                        </section>
+                    }
+
+                    <!-- Cheat-Sheet Summary Card -->
+                    @if (activeTopic.CheatSheet != null)
+                    {
+                        var cs = activeTopic.CheatSheet;
+                        <section id="sec-cheatsheet" class="card bg-dark bg-opacity-75 border border-primary border-opacity-50 p-4 rounded-3 shadow-sm">
+                            <div class="d-flex align-items-center justify-content-between mb-2">
+                                <h5 class="fw-bold mb-0 text-primary">Cheat-Sheet Summary</h5>
+                            </div>
+                            <p class="text-light mb-3">@cs.Summary</p>
+
+                            @if (!string.IsNullOrWhiteSpace(cs.QuickSyntax))
+                            {
+                                <div class="mb-3">
+                                    @RenderCodeBlock(cs.QuickSyntax)
+                                </div>
+                            }
+
+                            <div class="row g-3">
+                                <div class="col-12 col-md-6">
+                                    <div class="p-3 rounded bg-black bg-opacity-50 border border-success border-opacity-25 h-100">
+                                        <div class="fw-bold text-success small text-uppercase mb-2">Do</div>
+                                        <ul class="small text-light mb-0 ps-3 lh-base">
+                                            @foreach (var item in cs.DoRules)
+                                            {
+                                                <li class="mb-1">@item</li>
+                                            }
+                                        </ul>
+                                    </div>
+                                </div>
+                                <div class="col-12 col-md-6">
+                                    <div class="p-3 rounded bg-black bg-opacity-50 border border-danger border-opacity-25 h-100">
+                                        <div class="fw-bold text-danger small text-uppercase mb-2">Avoid</div>
+                                        <ul class="small text-light mb-0 ps-3 lh-base">
+                                            @foreach (var item in cs.AvoidRules)
+                                            {
+                                                <li class="mb-1">@item</li>
+                                            }
+                                        </ul>
+                                    </div>
+                                </div>
+                            </div>
+                        </section>
+                    }
+
+                    <!-- Interactive Knowledge Check Quiz -->
+                    @if (activeTopic.Quiz.Count > 0)
+                    {
+                        <section id="sec-quiz" class="card bg-dark bg-opacity-50 border border-secondary border-opacity-25 p-4 rounded-3">
+                            <div class="d-flex align-items-center justify-content-between mb-3">
+                                <h5 class="fw-bold mb-0 text-success">Knowledge Check</h5>
+                                @if (QuizSelections.Count > 0)
+                                {
+                                    <button class="btn btn-sm btn-outline-secondary" @onclick="ResetQuiz">
+                                        <i class="bi bi-arrow-counterclockwise me-1"></i>Reset Quiz
+                                    </button>
+                                }
+                            </div>
+
+                            <div class="d-flex flex-column gap-4">
+                                @for (int qIdx = 0; qIdx < activeTopic.Quiz.Count; qIdx++)
+                                {
+                                    var questionIndex = qIdx;
+                                    var q = activeTopic.Quiz[qIdx];
+                                    bool hasAnswered = QuizSelections.TryGetValue(questionIndex, out int chosenIdx);
+
+                                    <div class="p-3 rounded bg-black bg-opacity-40 border border-secondary border-opacity-25">
+                                        <div class="fw-semibold text-light mb-2">@(questionIndex + 1). @q.Question</div>
+                                        @if (!string.IsNullOrWhiteSpace(q.CodeSnippet))
+                                        {
+                                            <div class="mb-3">
+                                                @RenderCodeBlock(q.CodeSnippet)
+                                            </div>
+                                        }
+
+                                        <div class="d-flex flex-column gap-2">
+                                            @for (int oIdx = 0; oIdx < q.Options.Count; oIdx++)
+                                            {
+                                                var optionIndex = oIdx;
+                                                var optionLetter = (char)('A' + optionIndex);
+                                                string btnClass = "btn-outline-secondary text-start text-light";
+
+                                                if (hasAnswered)
+                                                {
+                                                    if (optionIndex == q.CorrectIndex)
+                                                    {
+                                                        btnClass = "btn-success text-start text-white";
+                                                    }
+                                                    else if (optionIndex == chosenIdx)
+                                                    {
+                                                        btnClass = "btn-danger text-start text-white";
+                                                    }
+                                                    else
+                                                    {
+                                                        btnClass = "btn-outline-secondary text-start text-secondary opacity-75";
+                                                    }
+                                                }
+
+                                                <button type="button"
+                                                        class="btn btn-sm @btnClass px-3 py-2 d-flex align-items-center justify-content-between"
+                                                        @onclick="() => SelectQuizOption(questionIndex, optionIndex)">
+                                                    <span><strong class="me-2">@optionLetter.</strong>@q.Options[optionIndex]</span>
+                                                    @if (hasAnswered && optionIndex == q.CorrectIndex)
+                                                    {
+                                                        <i class="bi bi-check-circle-fill ms-2"></i>
+                                                    }
+                                                    else if (hasAnswered && optionIndex == chosenIdx && chosenIdx != q.CorrectIndex)
+                                                    {
+                                                        <i class="bi bi-x-circle-fill ms-2"></i>
+                                                    }
+                                                </button>
+                                            }
+                                        </div>
+
+                                        @if (hasAnswered)
+                                        {
+                                            var isCorrect = chosenIdx == q.CorrectIndex;
+                                            <div class="mt-3 p-3 rounded small @(isCorrect ? "bg-success bg-opacity-10 border border-success border-opacity-50 text-light" : "bg-danger bg-opacity-10 border border-danger border-opacity-50 text-light")">
+                                                <strong class="@(isCorrect ? "text-success" : "text-danger")">
+                                                    @(isCorrect ? "Correct!" : "Not quite.")
+                                                </strong>
+                                                <span class="ms-1">@q.Explanation</span>
+                                            </div>
+                                        }
+                                    </div>
+                                }
+                            </div>
+                        </section>
+                    }
+                </div>
+
+                <!-- Bottom Prev / Next Navigation -->
+                <div class="d-flex align-items-center justify-content-between mt-4 pt-3 border-top border-secondary border-opacity-25">
+                    @if (prevTopic != null)
+                    {
+                        <button class="btn btn-outline-secondary btn-sm" style="color: var(--app-text); border-color: var(--app-border);" @onclick='() => SetTopic(prevTopic.Id)'>
+                            <i class="bi bi-arrow-left me-1"></i> @prevTopic.Title
+                        </button>
+                    }
+                    else
+                    {
+                        <div></div>
+                    }
+
+                    @if (nextTopic != null)
+                    {
+                        <button class="btn btn-outline-secondary btn-sm" style="color: var(--app-text); border-color: var(--app-border);" @onclick='() => SetTopic(nextTopic.Id)'>
+                            @nextTopic.Title <i class="bi bi-arrow-right ms-1"></i>
+                        </button>
+                    }
                 </div>
             }
         </div>
@@ -89,6 +443,7 @@
     private bool SearchCaseSensitive = false;
     private bool SearchMatchWholeWord = false;
     private bool SearchExactMatch = false;
+    private Dictionary<int, int> QuizSelections = new();
 
     private List<LearningTopic> AllTopics = LearningData.GetTopics();
 
@@ -98,24 +453,36 @@
         {
             if (string.IsNullOrWhiteSpace(SearchTerm)) return AllTopics;
 
-            var query = SearchCaseSensitive ? SearchTerm : SearchTerm.ToLowerInvariant();
-            
-            return AllTopics.Where(t => 
+            var query = SearchCaseSensitive ? SearchTerm.Trim() : SearchTerm.Trim().ToLowerInvariant();
+
+            return AllTopics.Where(t =>
             {
                 var title = SearchCaseSensitive ? t.Title : t.Title.ToLowerInvariant();
                 var cat = SearchCaseSensitive ? t.Category : t.Category.ToLowerInvariant();
-                
-                var searchTarget = $"{title} {cat}";
+                var summary = SearchCaseSensitive ? t.Summary : t.Summary.ToLowerInvariant();
+                var keywords = string.Join(" ", t.Keywords);
+                if (!SearchCaseSensitive) keywords = keywords.ToLowerInvariant();
 
-                if (SearchExactMatch) return title == query || cat == query;
-                
-                if (SearchMatchWholeWord) 
+                if (SearchExactMatch)
                 {
-                    var parts = searchTarget.Split(new[] { ' ', '&' }, StringSplitOptions.RemoveEmptyEntries);
+                    return title == query || cat == query || t.Keywords.Any(k => (SearchCaseSensitive ? k : k.ToLowerInvariant()) == query);
+                }
+
+                var searchTarget = $"{title} {cat} {summary} {keywords}";
+
+                if (SearchMatchWholeWord)
+                {
+                    var parts = searchTarget.Split(new[] { ' ', '&', ',', '.', '(', ')', '/', ':' }, StringSplitOptions.RemoveEmptyEntries);
                     return parts.Any(p => p == query);
                 }
-                
-                return searchTarget.Contains(query);
+
+                if (searchTarget.Contains(query)) return true;
+
+                // Also search deeper body text when doing substring search
+                var bodyText = string.Join(" ", t.OverviewParagraphs) + " " +
+                               string.Join(" ", t.Examples.Select(e => e.Title + " " + e.Description));
+                if (!SearchCaseSensitive) bodyText = bodyText.ToLowerInvariant();
+                return bodyText.Contains(query);
             });
         }
     }
@@ -123,5 +490,66 @@
     private void SetTopic(string topicId)
     {
         ActiveTopicId = topicId;
+        QuizSelections.Clear();
     }
+
+    private void SelectQuizOption(int questionIndex, int optionIndex)
+    {
+        QuizSelections[questionIndex] = optionIndex;
+    }
+
+    private void ResetQuiz()
+    {
+        QuizSelections.Clear();
+    }
+
+    private async Task ScrollToSectionAsync(string sectionId)
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("eval", $"document.getElementById('{sectionId}')?.scrollIntoView({{ behavior: 'smooth', block: 'start' }});");
+        }
+        catch
+        {
+        }
+    }
+
+    private RenderFragment RenderCodeBlock(string sql) => __builder =>
+    {
+        <pre class="editor-syntax-preview learning-sql-dark p-3 mb-0 rounded shadow-sm overflow-auto custom-scrollbar-light" style="max-height: 420px;"><code>@((MarkupString)SqlSyntaxHighlighter.HighlightToHtml(sql))</code></pre>
+    };
+
+    private RenderFragment RenderSampleTable(SampleTable table, bool isOutput = false) => __builder =>
+    {
+        <div class="rounded overflow-hidden border @(isOutput ? "border-success border-opacity-25" : "border-secondary border-opacity-25") bg-black bg-opacity-50">
+            <div class="px-3 py-2 bg-dark border-bottom border-secondary border-opacity-25">
+                <span class="small fw-bold @(isOutput ? "text-success" : "text-info")">
+                    @table.TableName
+                </span>
+            </div>
+            <div class="table-responsive">
+                <table class="table table-dark table-sm table-striped mb-0 small font-monospace">
+                    <thead>
+                        <tr>
+                            @foreach (var col in table.Columns)
+                            {
+                                <th class="text-info px-3 py-2 border-secondary border-opacity-25">@col</th>
+                            }
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var row in table.Rows)
+                        {
+                            <tr>
+                                @foreach (var cell in row)
+                                {
+                                    <td class="px-3 py-1 border-secondary border-opacity-25 @(cell == "NULL" ? "text-secondary fst-italic" : "text-light")">@cell</td>
+                                }
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    };
 }
