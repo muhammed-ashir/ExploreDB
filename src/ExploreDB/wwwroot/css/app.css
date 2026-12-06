@@ -2281,3 +2281,49 @@ html .monaco-editor .suggest-widget .monaco-list .monaco-list-row > .contents > 
     margin-left: 14px;
     letter-spacing: 0.01em;
 }
+
+/* App Center Keyboard Shortcuts Reference */
+.shortcut-kbd {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 1.65rem;
+    padding: 0.16rem 0.45rem;
+    font-family: 'Cascadia Code', Consolas, 'Courier New', monospace;
+    font-size: 0.76rem;
+    font-weight: 600;
+    line-height: 1.25;
+    color: var(--app-text);
+    background-color: var(--app-surface-secondary);
+    border: 1px solid var(--app-border);
+    border-bottom-width: 2px;
+    border-radius: 5px;
+    box-shadow: 0 1px 0 rgba(0, 0, 0, 0.22);
+    white-space: nowrap;
+}
+
+[data-bs-theme="light"] .shortcut-kbd {
+    background-color: #ffffff;
+    border-color: #cbd5e1;
+    box-shadow: 0 1px 0 rgba(15, 23, 42, 0.12);
+}
+
+.shortcut-sep {
+    font-size: 0.75rem;
+    color: var(--app-text-muted);
+    margin: 0 0.2rem;
+    user-select: none;
+}
+
+.shortcut-row {
+    border-bottom: 1px solid var(--app-border);
+    transition: background-color 0.12s ease;
+}
+
+.shortcut-row:last-child {
+    border-bottom: none;
+}
+
+.shortcut-row:hover {
+    background-color: var(--app-surface-secondary);
+}
