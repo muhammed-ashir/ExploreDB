@@ -2022,6 +2022,11 @@ a.card.glow-highlight:hover,
     color: #fbbf24;
 }
 
+.schema-hover-badge.kind-synonym {
+    background-color: rgba(16, 185, 129, 0.2);
+    color: #34d399;
+}
+
 [data-bs-theme="light"] .schema-hover-badge.kind-table {
     background-color: rgba(13, 110, 253, 0.12);
     color: #0d6efd;
@@ -2040,6 +2045,11 @@ a.card.glow-highlight:hover,
 [data-bs-theme="light"] .schema-hover-badge.kind-function {
     background-color: rgba(180, 83, 9, 0.12);
     color: #b45309;
+}
+
+[data-bs-theme="light"] .schema-hover-badge.kind-synonym {
+    background-color: rgba(5, 150, 105, 0.12);
+    color: #059669;
 }
 
 .schema-hover-name {

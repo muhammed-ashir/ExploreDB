@@ -25,8 +25,8 @@
                         <span class="schema-hover-badge kind-@HoverInfo.Kind.ToLowerInvariant()">@BadgeText</span>
                         <span class="fw-semibold text-truncate"
                               style="font-family: 'Cascadia Mono', 'Consolas', monospace; font-size: 0.92rem;"
-                              title="@HoverInfo.FullName">
-                            @HoverInfo.FullName
+                              title="@DisplayFullName">
+                            @DisplayFullName
                         </span>
                     </div>
 
@@ -154,7 +154,7 @@
                     {
                         <div class="d-flex justify-content-center align-items-center h-100 text-muted gap-2 p-4">
                             <div class="spinner-border spinner-border-sm text-primary" role="status"></div>
-                            <span>@(HoverInfo.Kind == "Table" ? "Generating DDL script..." : "Loading definition...")</span>
+                            <span>@(HoverInfo.Kind == "Table" || (HoverInfo.Kind == "Synonym" && HoverInfo.TargetKind == "Table") ? "Generating DDL script..." : "Loading definition...")</span>
                         </div>
                     }
                     else if (string.IsNullOrWhiteSpace(_definitionText))
@@ -201,7 +201,16 @@
     private bool _isCopied = false;
     private bool _copyFailed = false;
 
-    private bool IsTableOrView => HoverInfo?.Kind is "Table" or "View";
+    private bool IsTableOrView =>
+        HoverInfo?.Kind is "Table" or "View" ||
+        (HoverInfo?.Kind == "Synonym" && HoverInfo.TargetKind is "Table" or "View");
+
+    private string DisplayFullName =>
+        !string.IsNullOrWhiteSpace(HoverInfo?.TargetFullName)
+            ? (!string.IsNullOrWhiteSpace(HoverInfo?.TargetKind)
+                ? $"{HoverInfo!.FullName} \u2192 {HoverInfo.TargetFullName} ({HoverInfo.TargetKind})"
+                : $"{HoverInfo!.FullName} \u2192 {HoverInfo.TargetFullName}")
+            : (HoverInfo?.FullName ?? string.Empty);
 
     private IReadOnlyList<SchemaHoverColumn> FilteredColumns
     {
@@ -220,6 +229,7 @@
     {
         "Procedure" => "SP",
         "Function" => "FUNC",
+        "Synonym" => "SYN",
         _ => (HoverInfo?.Kind ?? "").ToUpperInvariant()
     };
 

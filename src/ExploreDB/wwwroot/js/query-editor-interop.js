@@ -7137,7 +7137,8 @@ window.configureQueryEditor = function(editorId) {
             return;
         }
 
-        var label = (data.kind === 'Table') ? 'Generating DDL script...' : 'Loading definition...';
+        var isTargetTable = (data.kind === 'Table') || (data.kind === 'Synonym' && data.targetKind === 'Table');
+        var label = isTargetTable ? 'Generating DDL script...' : 'Loading definition...';
         body.innerHTML = '<div class="schema-hover-status"><span class="spinner-border spinner-border-sm text-primary"></span><span>' + escapeHoverHtml(label) + '</span></div>';
 
         var helper = getSchemaHoverDotNetHelper();
@@ -7168,12 +7169,28 @@ window.configureQueryEditor = function(editorId) {
             });
     }
 
+    function isHoverColumnsCapable(data) {
+        if (!data) return false;
+        if (data.kind === 'Table' || data.kind === 'View') return true;
+        return data.kind === 'Synonym' && (data.targetKind === 'Table' || data.targetKind === 'View');
+    }
+
+    function formatHoverHeaderTitle(data) {
+        if (!data || !data.fullName) return '';
+        if (data.targetFullName) {
+            return data.targetKind
+                ? (data.fullName + ' \u2192 ' + data.targetFullName + ' (' + data.targetKind + ')')
+                : (data.fullName + ' \u2192 ' + data.targetFullName);
+        }
+        return data.fullName;
+    }
+
     function updateCopyButtonVisibility() {
         var btn = hoverState.copyBtnEl;
         var data = hoverState.currentData;
         if (!btn || !data) return;
 
-        var isTableOrView = (data.kind === 'Table' || data.kind === 'View');
+        var isTableOrView = isHoverColumnsCapable(data);
         var isViewingDefinition = !isTableOrView || hoverState.activeTab === 'script';
         var hasDefinition = !!(data.isDefinitionLoaded && data.definition && data.definition.trim());
         btn.style.display = (isViewingDefinition && hasDefinition) ? 'inline-flex' : 'none';
@@ -7233,7 +7250,7 @@ window.configureQueryEditor = function(editorId) {
         var body = hoverState.bodyEl;
         if (!data || !body) return;
 
-        var isTableOrView = (data.kind === 'Table' || data.kind === 'View');
+        var isTableOrView = isHoverColumnsCapable(data);
         hoverState.tabsEl.style.display = isTableOrView ? 'flex' : 'none';
 
         if (isTableOrView) {
@@ -7310,7 +7327,9 @@ window.configureQueryEditor = function(editorId) {
             fullName: raw.fullName || raw.FullName || '',
             columns: raw.columns || raw.Columns || [],
             isDefinitionLoaded: !!(raw.isDefinitionLoaded !== undefined ? raw.isDefinitionLoaded : raw.IsDefinitionLoaded),
-            definition: raw.definition !== undefined ? raw.definition : raw.Definition
+            definition: raw.definition !== undefined ? raw.definition : raw.Definition,
+            targetFullName: raw.targetFullName || raw.TargetFullName || null,
+            targetKind: raw.targetKind || raw.TargetKind || null
         };
     }
 
@@ -7324,7 +7343,7 @@ window.configureQueryEditor = function(editorId) {
         hoverState.currentEditor = editor;
         hoverState.currentAnchor = anchor;
         hoverState.currentData = data;
-        hoverState.activeTab = (data.kind === 'Table' || data.kind === 'View') ? 'columns' : 'script';
+        hoverState.activeTab = isHoverColumnsCapable(data) ? 'columns' : 'script';
         hoverState.columnFilter = '';
         if (hoverState.colSearchInputEl) {
             hoverState.colSearchInputEl.value = '';
@@ -7332,11 +7351,16 @@ window.configureQueryEditor = function(editorId) {
         updateColumnSearchClearVisibility();
         card.setAttribute('data-visible', 'true');
 
-        var badgeText = data.kind === 'Procedure' ? 'SP' : (data.kind === 'Function' ? 'FUNC' : data.kind.toUpperCase());
+        var badgeText = data.kind === 'Procedure'
+            ? 'SP'
+            : (data.kind === 'Function'
+                ? 'FUNC'
+                : (data.kind === 'Synonym' ? 'SYN' : data.kind.toUpperCase()));
+        var headerTitle = formatHoverHeaderTitle(data);
         hoverState.headerBadgeEl.textContent = badgeText;
         hoverState.headerBadgeEl.className = 'schema-hover-badge kind-' + data.kind.toLowerCase();
-        hoverState.headerNameEl.textContent = data.fullName;
-        hoverState.headerNameEl.title = data.fullName;
+        hoverState.headerNameEl.textContent = headerTitle;
+        hoverState.headerNameEl.title = headerTitle;
         setCopyButtonFeedback('reset');
 
         renderHoverCardContent();

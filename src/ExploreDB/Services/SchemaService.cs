@@ -429,7 +429,9 @@ public sealed record SchemaHoverInfo(
     string FullName,
     List<SchemaHoverColumn> Columns,
     bool IsDefinitionLoaded,
-    string? Definition);
+    string? Definition,
+    string? TargetFullName = null,
+    string? TargetKind = null);
 
 public class SchemaCacheEntry
 {
@@ -1733,11 +1735,20 @@ public class SchemaService
     /// Cross-database, linked-server, sequence, and unresolved synonyms return null.
     /// </summary>
     public ResolvedSynonymTarget? ResolveLocalSynonymForAutocomplete(SynonymInfo? syn)
+        => ResolveLocalSynonymTarget(syn, ActiveDatabase, Tables, Views, StoredProcedures, Functions);
+
+    private static ResolvedSynonymTarget? ResolveLocalSynonymTarget(
+        SynonymInfo? syn,
+        string activeDatabase,
+        IReadOnlyList<TableInfo> tables,
+        IReadOnlyList<ViewInfo> views,
+        IReadOnlyList<SpInfo> sps,
+        IReadOnlyList<FunctionInfo> functions)
     {
         if (syn == null || string.IsNullOrWhiteSpace(syn.TargetObject)) return null;
         if (!string.IsNullOrEmpty(syn.TargetServer)) return null;
         if (!string.IsNullOrEmpty(syn.TargetDatabase) &&
-            !string.Equals(syn.TargetDatabase, ActiveDatabase, StringComparison.OrdinalIgnoreCase))
+            !string.Equals(syn.TargetDatabase, activeDatabase, StringComparison.OrdinalIgnoreCase))
         {
             return null;
         }
@@ -1745,16 +1756,16 @@ public class SchemaService
         var targetSchema = !string.IsNullOrEmpty(syn.TargetSchema) ? syn.TargetSchema : "dbo";
         var targetFull = $"[{targetSchema}].[{syn.TargetObject}]";
 
-        var table = Tables.FirstOrDefault(t => t.FullName.Equals(targetFull, StringComparison.OrdinalIgnoreCase));
+        var table = tables.FirstOrDefault(t => t.FullName.Equals(targetFull, StringComparison.OrdinalIgnoreCase));
         if (table != null) return new ResolvedSynonymTarget("Table", Table: table);
 
-        var view = Views.FirstOrDefault(v => v.FullName.Equals(targetFull, StringComparison.OrdinalIgnoreCase));
+        var view = views.FirstOrDefault(v => v.FullName.Equals(targetFull, StringComparison.OrdinalIgnoreCase));
         if (view != null) return new ResolvedSynonymTarget("View", View: view);
 
-        var sp = StoredProcedures.FirstOrDefault(s => s.FullName.Equals(targetFull, StringComparison.OrdinalIgnoreCase));
+        var sp = sps.FirstOrDefault(s => s.FullName.Equals(targetFull, StringComparison.OrdinalIgnoreCase));
         if (sp != null) return new ResolvedSynonymTarget("Procedure", Procedure: sp);
 
-        var fn = Functions.FirstOrDefault(f => f.FullName.Equals(targetFull, StringComparison.OrdinalIgnoreCase));
+        var fn = functions.FirstOrDefault(f => f.FullName.Equals(targetFull, StringComparison.OrdinalIgnoreCase));
         if (fn != null) return new ResolvedSynonymTarget("Function", Function: fn);
 
         return null;
@@ -2916,26 +2927,84 @@ ORDER BY i.name, ic.is_included_column, ic.key_ordinal;
         }
     }
 
-    private (List<TableInfo> Tables, List<ViewInfo> Views, List<SpInfo> Sps, List<FunctionInfo> Functions) GetHoverListsForConnection(string? connectionString)
+    private static string ExtractDatabaseName(string? connectionString)
     {
+        if (string.IsNullOrEmpty(connectionString)) return string.Empty;
+        try
+        {
+            var builder = new SqlConnectionStringBuilder(connectionString);
+            return builder.InitialCatalog ?? string.Empty;
+        }
+        catch
+        {
+            return string.Empty;
+        }
+    }
+
+    private (List<TableInfo> Tables, List<ViewInfo> Views, List<SpInfo> Sps, List<FunctionInfo> Functions, List<SynonymInfo> Synonyms, string EffectiveDatabase) GetHoverListsForConnection(string? connectionString)
+    {
+        string effectiveConn = !string.IsNullOrEmpty(connectionString) ? connectionString : _connectionService.ConnectionString;
+        string effectiveDb = ExtractDatabaseName(effectiveConn);
+
         if (!string.IsNullOrEmpty(connectionString))
         {
             lock (_schemaCache)
             {
                 if (_schemaCache.TryGetValue(connectionString, out var entry))
                 {
-                    return (entry.Tables, entry.Views, entry.StoredProcedures, entry.Functions);
+                    return (entry.Tables, entry.Views, entry.StoredProcedures, entry.Functions, entry.Synonyms, effectiveDb);
                 }
             }
 
             if (!string.IsNullOrEmpty(_connectionService.ConnectionString) &&
                 !string.Equals(connectionString, _connectionService.ConnectionString, StringComparison.OrdinalIgnoreCase))
             {
-                return (new(), new(), new(), new());
+                return (new(), new(), new(), new(), new(), effectiveDb);
             }
         }
 
-        return (Tables, Views, StoredProcedures, Functions);
+        return (Tables, Views, StoredProcedures, Functions, Synonyms, effectiveDb);
+    }
+
+    private static string ComposeSynonymHoverDefinition(SynonymInfo syn, string targetKind, string targetFullName, string? targetDef)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine(syn.Definition);
+        sb.AppendLine("GO");
+        sb.AppendLine();
+        if (!string.IsNullOrWhiteSpace(targetDef))
+        {
+            sb.AppendLine($"-- Target: {targetFullName} ({targetKind})");
+            sb.Append(targetDef.TrimStart());
+        }
+        else
+        {
+            sb.Append($"-- Target definition unavailable ({targetFullName} may be encrypted or lack VIEW DEFINITION permission).");
+        }
+        return sb.ToString();
+    }
+
+    private static (string TargetFullName, List<SchemaHoverColumn> Columns, bool IsDefinitionLoaded, string? Definition)? ExtractResolvedTargetHoverDetails(ResolvedSynonymTarget resolved)
+    {
+        if (resolved.Table != null)
+        {
+            var cols = resolved.Table.Columns.Select(c => new SchemaHoverColumn(c.Name, c.DataType)).ToList();
+            return (resolved.Table.FullName, cols, resolved.Table.IsDefinitionLoaded, resolved.Table.IsDefinitionLoaded ? resolved.Table.Definition : null);
+        }
+        if (resolved.View != null)
+        {
+            var cols = resolved.View.Columns.Select(c => new SchemaHoverColumn(c.Name, c.DataType)).ToList();
+            return (resolved.View.FullName, cols, resolved.View.IsDefinitionLoaded, resolved.View.IsDefinitionLoaded ? resolved.View.Definition : null);
+        }
+        if (resolved.Procedure != null)
+        {
+            return (resolved.Procedure.FullName, new List<SchemaHoverColumn>(), resolved.Procedure.IsDefinitionLoaded, resolved.Procedure.IsDefinitionLoaded ? resolved.Procedure.Definition : null);
+        }
+        if (resolved.Function != null)
+        {
+            return (resolved.Function.FullName, new List<SchemaHoverColumn>(), resolved.Function.IsDefinitionLoaded, resolved.Function.IsDefinitionLoaded ? resolved.Function.Definition : null);
+        }
+        return null;
     }
 
     public SchemaHoverInfo? ResolveHoverObject(string objectName, string? connectionString = null)
@@ -2950,7 +3019,7 @@ ORDER BY i.name, ic.is_included_column, ic.key_ordinal;
         string? schema = parts.Length >= 2 ? parts[^2] : null;
         string name = parts[^1];
 
-        var (tables, views, sps, functions) = GetHoverListsForConnection(connectionString);
+        var (tables, views, sps, functions, synonyms, effectiveDb) = GetHoverListsForConnection(connectionString);
 
         var table = tables
             .Where(t =>
@@ -3006,27 +3075,50 @@ ORDER BY i.name, ic.is_included_column, ic.key_ordinal;
             return new SchemaHoverInfo("Function", fn.FullName, new List<SchemaHoverColumn>(), fn.IsDefinitionLoaded, fn.IsDefinitionLoaded ? fn.Definition : null);
         }
 
+        var candidateSynonyms = synonyms
+            .Where(s =>
+                (schema == null || string.Equals(s.Schema, schema, StringComparison.OrdinalIgnoreCase)) &&
+                string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase))
+            .OrderBy(s => string.Equals(s.Schema, "dbo", StringComparison.OrdinalIgnoreCase) ? 0 : 1);
+
+        foreach (var syn in candidateSynonyms)
+        {
+            var resolved = ResolveLocalSynonymTarget(syn, effectiveDb, tables, views, sps, functions);
+            if (resolved == null) continue;
+
+            var details = ExtractResolvedTargetHoverDetails(resolved);
+            if (details == null) continue;
+
+            string? composedDef = details.Value.IsDefinitionLoaded
+                ? ComposeSynonymHoverDefinition(syn, resolved.TargetKind, details.Value.TargetFullName, details.Value.Definition)
+                : null;
+
+            return new SchemaHoverInfo(
+                "Synonym",
+                syn.FullName,
+                details.Value.Columns,
+                details.Value.IsDefinitionLoaded,
+                composedDef,
+                details.Value.TargetFullName,
+                resolved.TargetKind);
+        }
+
         return null;
     }
 
-    public async Task<string?> GetOrLoadHoverDefinitionAsync(string fullName, string? connectionString = null)
+    public Task<string?> GetOrLoadHoverDefinitionAsync(string fullName, string? connectionString = null)
+        => GetOrLoadHoverDefinitionInternalAsync(fullName, connectionString, allowSynonym: true);
+
+    private async Task<string?> GetOrLoadHoverDefinitionInternalAsync(string fullName, string? connectionString, bool allowSynonym)
     {
         if (string.IsNullOrWhiteSpace(fullName)) return null;
 
         string effectiveConn = !string.IsNullOrEmpty(connectionString) ? connectionString : _connectionService.ConnectionString;
         if (string.IsNullOrEmpty(effectiveConn)) return null;
 
-        try
-        {
-            var builder = new SqlConnectionStringBuilder(effectiveConn);
-            if (string.IsNullOrEmpty(builder.InitialCatalog)) return null;
-        }
-        catch
-        {
-            return null;
-        }
+        if (string.IsNullOrEmpty(ExtractDatabaseName(effectiveConn))) return null;
 
-        var (tables, views, sps, functions) = GetHoverListsForConnection(effectiveConn);
+        var (tables, views, sps, functions, synonyms, effectiveDb) = GetHoverListsForConnection(effectiveConn);
 
         var table = tables.FirstOrDefault(t => t.FullName.Equals(fullName, StringComparison.OrdinalIgnoreCase));
         if (table != null)
@@ -3052,6 +3144,22 @@ ORDER BY i.name, ic.is_included_column, ic.key_ordinal;
 
         var fn = functions.FirstOrDefault(f => f.FullName.Equals(fullName, StringComparison.OrdinalIgnoreCase));
         if (fn != null && fn.IsDefinitionLoaded) return fn.Definition;
+
+        if (allowSynonym && view == null && sp == null && fn == null)
+        {
+            var syn = synonyms.FirstOrDefault(s => s.FullName.Equals(fullName, StringComparison.OrdinalIgnoreCase));
+            if (syn != null)
+            {
+                var resolved = ResolveLocalSynonymTarget(syn, effectiveDb, tables, views, sps, functions);
+                if (resolved == null) return null;
+
+                var details = ExtractResolvedTargetHoverDetails(resolved);
+                if (details == null) return null;
+
+                var targetDef = await GetOrLoadHoverDefinitionInternalAsync(details.Value.TargetFullName, effectiveConn, allowSynonym: false);
+                return ComposeSynonymHoverDefinition(syn, resolved.TargetKind, details.Value.TargetFullName, targetDef);
+            }
+        }
 
         try
         {
