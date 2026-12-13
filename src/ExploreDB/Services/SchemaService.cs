@@ -1037,10 +1037,10 @@ public class SchemaService
         return list;
     }
 
-    private static RelationObjectInfo ToRelationObjectInfo(TableInfo t)
+    public static RelationObjectInfo ToRelationObjectInfo(TableInfo t)
         => new(t.Schema, t.Name, t.FullName, false, t.Columns, t.OutgoingKeys, t.IncomingKeys, t.PrimaryKeyColumns);
 
-    private static RelationObjectInfo ToRelationObjectInfo(ViewInfo v)
+    public static RelationObjectInfo ToRelationObjectInfo(ViewInfo v)
         => new(v.Schema, v.Name, v.FullName, true, v.Columns, v.OutgoingKeys, v.IncomingKeys, new List<string>());
 
     public void ApplyVirtualRelationships(IEnumerable<Relationship> virtualRelationships)

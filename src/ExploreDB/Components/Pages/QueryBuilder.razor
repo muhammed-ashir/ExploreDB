@@ -211,29 +211,28 @@ else
                                 }
                                 <div class="col-12 d-flex flex-column gap-2 position-relative">
                                     <div class="input-group input-group-sm shadow-sm">
-                                        <input type="text" class="form-control @(!string.IsNullOrEmpty(_searchColInput) ? "border-end-0" : "")" 
+                                        <input @ref="_searchInputRef"
+                                               @key='"qb-available-search-input"'
+                                               type="text"
+                                               class="form-control shadow-none"
                                                style="background: var(--app-input-bg); color: var(--app-input-text); border: 1px solid var(--app-input-border);"
-                                               placeholder="Search..." 
-                                               value="@_searchColInput" 
-                                               @oninput="OnSearchInput"
-                                               @onkeydown="OnSearchKeyDown"
-                                               @onblur="OnSearchBlur" />
-                                        @if (!string.IsNullOrEmpty(_searchColInput))
-                                        {
-                                            <button class="btn btn-outline-secondary border-start-0" 
-                                                    style="background: var(--app-input-bg); color: var(--app-text-muted); border-color: var(--app-input-border);" 
-                                                    title="Clear filter" 
-                                                    @onclick="ClearSearch">
-                                                <i class="bi bi-x-lg"></i>
-                                            </button>
-                                        }
-                                        <button class="btn btn-sm @(CaseSensitive ? "btn-primary" : "btn-outline-secondary") px-2" style="z-index: 0; border-color: var(--app-input-border); @(!CaseSensitive ? "background: var(--app-input-bg); color: var(--app-text-muted);" : "")" title="Match Case" @onclick="ToggleCaseSensitive">
+                                               placeholder="Search..."
+                                               spellcheck="false" />
+                                        <button @ref="_clearSearchBtnRef"
+                                                type="button"
+                                                class="btn btn-outline-secondary border-start-0 d-none"
+                                                style="background: var(--app-input-bg); color: var(--app-text-muted); border-color: var(--app-input-border);"
+                                                title="Clear filter"
+                                                @onclick="ClearSearch">
+                                            <i class="bi bi-x-lg"></i>
+                                        </button>
+                                        <button type="button" class="btn btn-sm @(CaseSensitive ? "btn-primary" : "btn-outline-secondary") px-2" style="z-index: 0; border-color: var(--app-input-border); @(!CaseSensitive ? "background: var(--app-input-bg); color: var(--app-text-muted);" : "")" title="Match Case" @onclick="ToggleCaseSensitive">
                                             <span style="font-family: Georgia, serif; font-weight: bold; font-size: 0.9em; letter-spacing: 0.5px;">Aa</span>
                                         </button>
-                                        <button class="btn btn-sm @(MatchWholeWord ? "btn-primary" : "btn-outline-secondary") px-2" style="z-index: 0; border-color: var(--app-input-border); @(!MatchWholeWord ? "background: var(--app-input-bg); color: var(--app-text-muted);" : "")" title="Match Whole Word" @onclick="ToggleMatchWholeWord">
+                                        <button type="button" class="btn btn-sm @(MatchWholeWord ? "btn-primary" : "btn-outline-secondary") px-2" style="z-index: 0; border-color: var(--app-input-border); @(!MatchWholeWord ? "background: var(--app-input-bg); color: var(--app-text-muted);" : "")" title="Match Whole Word" @onclick="ToggleMatchWholeWord">
                                             <span style="font-family: monospace; font-weight: bold; font-size: 0.9em;">[ab]</span>
                                         </button>
-                                        <button class="btn btn-sm @(ExactMatch ? "btn-primary" : "btn-outline-secondary") px-2" style="z-index: 0; border-color: var(--app-input-border); @(!ExactMatch ? "background: var(--app-input-bg); color: var(--app-text-muted);" : "")" title="Exact Match" @onclick="ToggleExactMatch">
+                                        <button type="button" class="btn btn-sm @(ExactMatch ? "btn-primary" : "btn-outline-secondary") px-2" style="z-index: 0; border-color: var(--app-input-border); @(!ExactMatch ? "background: var(--app-input-bg); color: var(--app-text-muted);" : "")" title="Exact Match" @onclick="ToggleExactMatch">
                                             <i class="bi bi-bullseye"></i>
                                         </button>
                                     </div>
@@ -263,7 +262,7 @@ else
                         </div>
 
                         <!-- Available Tables & Views list -->
-                        <div style="overflow-y: auto; overflow-x: hidden; flex: 1; min-height: 0;">
+                        <div @ref="_availableScrollContainerRef" style="overflow-y: auto; overflow-x: hidden; flex: 1; min-height: 0;">
                             <div class="accordion accordion-flush compact-accordion" id="availableTablesAccordion">
                             @if (SchemaService.Tables.Count == 0 && SchemaService.Views.Count == 0)
                             {
@@ -279,35 +278,32 @@ else
                             }
                             else
                             {
-                                @if (FilteredTableResults.Count == 0 && (SchemaService.Tables.Count > 0 || SchemaService.Views.Count > 0) && string.IsNullOrWhiteSpace(SearchCol) && (_searchInTables || _searchInViews))
+                                var selectedColumnSet = GetSelectedColumnSet();
+                                int renderCount = Math.Min(_visibleResultCount, FilteredTableResults.Count);
+                                @for (int idx = 0; idx < renderCount; idx++)
                                 {
-                                    UpdateFilteredResults();
-                                }
-                                @foreach (var result in FilteredTableResults)
-                                {
+                                    var result = FilteredTableResults[idx];
                                     var table = result.Object;
-                                    var matchingColumns = result.MatchingColumns;
                                     var tableId = result.TableId;
+                                    bool isExpanded = _expandedTableIds.Contains(table.FullName);
                                     <div class="accordion-item bg-transparent" @key="table.FullName" style="border-bottom: 1px solid var(--app-border) !important;">
                                         <h2 class="accordion-header" id="heading_@tableId">
                                             <div class="d-flex align-items-center table-accordion-row">
                                                 <div class="ps-3 pe-1 py-0 d-flex align-items-center gap-2">
                                                     <input class="form-check-input m-0 cursor-pointer"
                                                            type="checkbox"
-                                                           id="@GetTableCheckboxId(table)"
-                                                           checked="@AreAllColumnsSelected(table)"
+                                                           id="@result.CheckboxId"
+                                                           checked="@QueryBuilderFilterCache.IsAllColumnsSelected(table, selectedColumnSet)"
                                                            @onchange="(e) => ToggleTableColumns(table, e.Value is true)" 
                                                            @onclick:stopPropagation 
                                                            style="width: 0.85rem; height: 0.85rem; cursor: pointer; margin-top: 2px !important; border-color: var(--app-input-border);" />
                                                 </div>
-                                                <button class="accordion-button collapsed bg-transparent shadow-none fw-bold px-2" 
+                                                <button class="accordion-button @(isExpanded ? "" : "collapsed") bg-transparent shadow-none fw-bold px-2" 
                                                         type="button" 
-                                                        data-bs-toggle="collapse" 
-                                                        data-bs-target="#collapse_@tableId" 
-                                                        aria-expanded="false" 
-                                                        aria-controls="collapse_@tableId"
+                                                        aria-expanded="@(isExpanded ? "true" : "false")"
                                                         style="font-size: 0.75rem; min-height: 28px; padding-top: 0.35rem !important; padding-bottom: 0.35rem !important; flex: 1; min-width: 0;"
-                                                        data-bs-tooltip="true" data-bs-html="true" data-bs-title="@GetTooltipHtml(table.FullName)" data-bs-placement="bottom">
+                                                        data-bs-tooltip="true" data-bs-html="true" data-bs-title="@result.TooltipHtml" data-bs-placement="bottom"
+                                                        @onclick="() => ToggleAccordionExpanded(table.FullName)">
                                                     <span class="d-flex align-items-center text-start flex-grow-1 pe-2 overflow-hidden" style="min-width: 0;">
                                                         <span class="text-truncate" style="min-width: 0;">
                                                             @if (!string.IsNullOrEmpty(table.Schema))
@@ -316,34 +312,40 @@ else
                                                             }
                                                             <span class="table-title-text fw-bold">@table.Name</span>
                                                         </span>
-                                                        @if (table.IsView)
-                                                        {
-                                                            <span class="badge bg-info bg-opacity-25 text-info border border-info border-opacity-25 ms-2 flex-shrink-0" style="font-size: 0.58rem; padding: 1px 5px; letter-spacing: 0.4px;">VIEW</span>
-                                                        }
                                                     </span>
                                                 </button>
                                             </div>
                                         </h2>
-                                        <div id="collapse_@tableId" class="accordion-collapse collapse" aria-labelledby="heading_@tableId" data-bs-parent="#availableTablesAccordion">
-                                            <div class="accordion-body py-2 px-0" style="background: var(--app-surface-secondary);">
-                                                <div class="list-group list-group-flush">
-                                                    @foreach(var col in matchingColumns)
-                                                    {
-                                                        var key = GetColumnKey(table, col.Name);
-                                                        var isSelected = SelectedColumns.Contains(key);
-                                                        <div class="list-group-item bg-transparent border-0 py-1 ps-4 pe-2 d-flex align-items-center" @key="key" style="min-height: 28px; color: var(--app-text);">
-                                                            <input class="form-check-input me-2 mt-0 cursor-pointer" type="checkbox" id="@key" 
-                                                                   checked="@isSelected" 
-                                                                   @onchange="(e) => ToggleColumn(key, table.FullName, e.Value is true)" 
-                                                                   style="width: 0.8rem; height: 0.8rem; cursor: pointer; border-color: var(--app-input-border);" />
-                                                            <label class="form-check-label text-truncate cursor-pointer flex-grow-1" for="@key" style="font-size: 0.75rem; margin-top: 1px; min-width: 0; color: var(--app-text);" title="@col.Name">
-                                                                @col.Name
-                                                            </label>
-                                                        </div>
-                                                    }
+                                        @if (isExpanded)
+                                        {
+                                            var matchingColumns = QueryBuilderFilterCache.GetMatchingColumns(result, SearchCol, CaseSensitive, MatchWholeWord, ExactMatch);
+                                            <div class="accordion-collapse collapse show">
+                                                <div class="accordion-body py-2 px-0" style="background: var(--app-surface-secondary);">
+                                                    <div class="list-group list-group-flush">
+                                                        @foreach (var col in matchingColumns)
+                                                        {
+                                                            var key = GetColumnKey(table, col.Name);
+                                                            var isSelected = selectedColumnSet.Contains(key);
+                                                            <div class="list-group-item bg-transparent border-0 py-1 ps-4 pe-2 d-flex align-items-center" @key="key" style="min-height: 28px; color: var(--app-text);">
+                                                                <input class="form-check-input me-2 mt-0 cursor-pointer" type="checkbox" id="@key" 
+                                                                       checked="@isSelected" 
+                                                                       @onchange="(e) => ToggleColumn(key, table.FullName, e.Value is true)" 
+                                                                       style="width: 0.8rem; height: 0.8rem; cursor: pointer; border-color: var(--app-input-border);" />
+                                                                <label class="form-check-label text-truncate cursor-pointer flex-grow-1" for="@key" style="font-size: 0.75rem; margin-top: 1px; min-width: 0; color: var(--app-text);" title="@col.Name">
+                                                                    @col.Name
+                                                                </label>
+                                                            </div>
+                                                        }
+                                                    </div>
                                                 </div>
                                             </div>
-                                        </div>
+                                        }
+                                    </div>
+                                }
+                                @if (renderCount < FilteredTableResults.Count)
+                                {
+                                    <div @ref="_scrollSentinelRef" style="height: 24px;" class="d-flex justify-content-center align-items-center py-2">
+                                        <span class="text-muted small" style="font-size: 0.72rem;">Loading more...</span>
                                     </div>
                                 }
                             }
@@ -385,10 +387,6 @@ else
                                                         }
                                                         <span>@tableName</span>
                                                     </span>
-                                                    @if (SchemaService.IsViewObject(table))
-                                                    {
-                                                        <span class="badge bg-info bg-opacity-25 text-info border border-info border-opacity-25 ms-2 flex-shrink-0" style="font-size: 0.6rem; padding: 1px 5px;">VIEW</span>
-                                                    }
                                                 </div>
                                                 <div class="d-flex gap-1 flex-shrink-0 align-items-center">
                                                     <button class="btn btn-sm btn-link text-secondary p-0" style="text-decoration: none; @(isFirst ? "cursor: not-allowed; pointer-events: auto;" : "")" title="@(isFirst ? "Cannot move up - already at the top" : "Move Up")" disabled="@isFirst" @onclick="() => MoveTable(table, -1)"><i class="bi bi-arrow-up-short fs-5"></i></button>
@@ -611,10 +609,6 @@ else
                                              <div class="btn-group btn-group-sm shadow-sm">
                                                  <span class="btn btn-sm py-1 fw-bold cursor-pointer text-truncate d-inline-block align-middle join-path-badge" style="max-width: 300px;" data-bs-tooltip="true" data-bs-html="true" data-bs-title="@GetTooltipHtml(LastJoinPlan.RootTable)" data-bs-placement="bottom" @onclick="() => NavigateToDetails(LastJoinPlan.RootTable)">
                                                      @LastJoinPlan.RootTable.Split('.').Last().Replace("[", "").Replace("]", "")
-                                                     @if (LastJoinPlan.IsRootView)
-                                                     {
-                                                         <span class="badge bg-info bg-opacity-25 text-info ms-1 px-1 py-0" style="font-size: 0.6rem; vertical-align: middle;">VIEW</span>
-                                                     }
                                                  </span>
                                              </div>
                                              @foreach (var step in LastJoinPlan.Steps)
@@ -624,17 +618,9 @@ else
                                                  <div class="btn-group btn-group-sm shadow-sm @(!step.IsSelectedTable ? "dropdown" : "")">
                                                      <span class="btn btn-sm py-1 fw-bold cursor-pointer text-truncate d-inline-block align-middle join-path-badge" style="max-width: 300px;" data-bs-tooltip="true" data-bs-html="true" data-bs-title="@GetTooltipHtml(step.FullName)" data-bs-placement="bottom" @onclick="() => NavigateToDetails(step.FullName)">
                                                          @step.FullName.Split('.').Last().Replace("[", "").Replace("]", "")
-                                                         @if (step.IsView)
-                                                         {
-                                                             <span class="badge bg-info bg-opacity-25 text-info ms-1 px-1 py-0" style="font-size: 0.6rem; vertical-align: middle;">VIEW</span>
-                                                         }
                                                          @if (step.RelationshipType == RelationshipType.Inferred)
                                                          {
                                                              <span class="badge bg-info text-dark ms-1 px-1 py-0" style="font-size: 0.62rem; vertical-align: middle;" title="@(step.MatchReason ?? "Inferred relationship")">~Inferred</span>
-                                                         }
-                                                         else if (step.RelationshipType == RelationshipType.UserDefined)
-                                                         {
-                                                             <span class="badge bg-primary text-white ms-1 px-1 py-0" style="font-size: 0.62rem; vertical-align: middle;" title="User defined custom relationship">Custom</span>
                                                          }
                                                      </span>
                                                      @if (!step.IsSelectedTable)
@@ -677,11 +663,11 @@ else
                                                      <div class="d-flex flex-wrap gap-2">
                                                          @foreach(var ignored in IgnoredRoutingTables)
                                                          {
-                                                             var parts = ignored.Replace("[", "").Replace("]", "").Split('.');
-                                                             var schemaName = parts.Length > 1 ? parts[0] : "dbo";
-                                                             var cleanName = parts.Length > 1 ? parts[1] : parts[0];
+                                                             var (schemaName, cleanName) = SchemaService.SplitSchemaAndName(ignored, SchemaService);
+                                                             var isView = SchemaService.IsViewObject(ignored);
+                                                             var displaySchema = string.IsNullOrEmpty(schemaName) ? "dbo" : schemaName.ToLower();
                                                              <span class="badge d-flex align-items-center gap-2 px-2 py-1 text-wrap text-start cursor-pointer" style="background-color: rgba(220, 53, 69, 0.15); border: 1px solid rgba(220, 53, 69, 0.4); color: #ff98a3; font-size: 0.85rem; max-width: 100%;" 
-                                                                   data-bs-tooltip="true" data-bs-html="true" data-bs-title="<b>Type:</b> Table<br/><b>Name:</b> @cleanName<br/><b>Schema:</b> @schemaName.ToLower()" data-bs-placement="bottom">
+                                                                   data-bs-tooltip="true" data-bs-html="true" data-bs-title="<b>Type:</b> @(isView ? "View" : "Table")<br/><b>Name:</b> @cleanName<br/><b>Schema:</b> @displaySchema" data-bs-placement="bottom">
                                                                  <span class="flex-grow-1 text-truncate d-inline-block align-middle" style="max-width: 300px;" @onclick="() => NavigateToDetails(ignored)">@cleanName</span>
                                                                  <i class="bi bi-x-lg" style="cursor: pointer; font-size: 0.75rem; padding-left: 0.25rem; color: #ff98a3; opacity: 0.8;" aria-label="Remove" @onclick="() => ToggleIgnoreRoutingTable(ignored)" onmouseover="this.style.opacity='1'" onmouseout="this.style.opacity='0.8'"></i>
                                                              </span>
@@ -3004,6 +2990,19 @@ else
         }
     }
 
+    private void HandleNonRoutingTablesChanged()
+    {
+        _ = InvokeAsync(() =>
+        {
+            QueryStateService.SyncAllowedNonRoutingTables(VirtualRelationshipService?.GetActiveNonRoutingTables(), SchemaService);
+            if (SelectedColumns.Count > 0 || !string.IsNullOrEmpty(TargetTable))
+            {
+                UpdateJoinPath();
+            }
+            StateHasChanged();
+        });
+    }
+
     private void HandleVirtualRelationshipsChanged()
     {
         _ = InvokeAsync(() =>
@@ -3070,101 +3069,103 @@ else
     private StandaloneCodeEditor? _popupEditor;
     private string ActiveBuilderTab { get => QueryStateService.ActiveBuilderTab; set => QueryStateService.ActiveBuilderTab = value; }
     private string SearchCol = "";
-    private string _searchColInput = "";
-    private CancellationTokenSource? _debounceCts;
-    private static readonly char[] WordSeparators = new[] { ' ', '.', '_' };
+    private const int SearchBatchSize = 100;
+    private int _visibleResultCount = SearchBatchSize;
+    private bool _pendingResetScroll = false;
+    private bool _pendingSyncInputValue = false;
+    private bool _disposed = false;
+    private readonly HashSet<string> _expandedTableIds = new(StringComparer.OrdinalIgnoreCase);
+    private readonly QueryBuilderFilterCache _objectFilterCache = new();
+    private ElementReference _searchInputRef;
+    private ElementReference _clearSearchBtnRef;
+    private ElementReference _availableScrollContainerRef;
+    private ElementReference _scrollSentinelRef;
+    private DotNetObjectReference<QueryBuilder>? _dotNetRef;
 
-    private void OnSearchInput(ChangeEventArgs e)
+    [JSInvokable]
+    public void OnDebouncedSearchChanged(string value)
     {
-        _searchColInput = e.Value?.ToString() ?? "";
-        _debounceCts?.Cancel();
-        _debounceCts?.Dispose();
-        _debounceCts = new CancellationTokenSource();
-        var token = _debounceCts.Token;
-
-        _ = Task.Run(async () =>
+        if (_disposed) return;
+        string next = value ?? string.Empty;
+        if (string.Equals(SearchCol, next, StringComparison.Ordinal))
         {
-            try
-            {
-                await Task.Delay(200, token);
-                if (!token.IsCancellationRequested)
-                {
-                    await InvokeAsync(() =>
-                    {
-                        if (!token.IsCancellationRequested)
-                        {
-                            SearchCol = _searchColInput;
-                            UpdateFilteredResults();
-                            StateHasChanged();
-                        }
-                    });
-                }
-            }
-            catch (OperationCanceledException) { }
-        });
+            return;
+        }
+        SearchCol = next;
+        UpdateFilteredResults(resetWindow: true);
+        StateHasChanged();
     }
 
-    private void OnSearchKeyDown(KeyboardEventArgs e)
+    [JSInvokable]
+    public void LoadMoreResultsBatch()
     {
-        if (e.Key == "Enter")
-        {
-            ApplySearchImmediately();
-        }
-        else if (e.Key == "Escape")
-        {
-            ClearSearch();
-        }
+        if (_disposed || _visibleResultCount >= FilteredTableResults.Count) return;
+        _visibleResultCount = Math.Min(FilteredTableResults.Count, _visibleResultCount + SearchBatchSize);
+        StateHasChanged();
     }
 
     private void ClearSearch()
     {
-        _debounceCts?.Cancel();
-        _searchColInput = "";
-        ApplySearchImmediately();
-    }
-
-    private void ApplySearchImmediately()
-    {
-        _debounceCts?.Cancel();
-        SearchCol = _searchColInput;
-        UpdateFilteredResults();
+        SearchCol = string.Empty;
+        _pendingSyncInputValue = true;
+        UpdateFilteredResults(resetWindow: true);
         StateHasChanged();
     }
 
-    private void OnSearchBlur()
+    private async Task SyncLiveInputBeforeToggleAsync()
     {
-        if (SearchCol != _searchColInput)
+        if (!string.IsNullOrEmpty(_searchInputRef.Id))
         {
-            ApplySearchImmediately();
+            try
+            {
+                SearchCol = await JS.InvokeAsync<string>("qbSearchInterop.flushAndGetValue", _searchInputRef) ?? string.Empty;
+            }
+            catch { }
         }
     }
 
-    private void ToggleCaseSensitive()
+    private async Task ToggleCaseSensitive()
     {
+        await SyncLiveInputBeforeToggleAsync();
         CaseSensitive = !CaseSensitive;
-        ApplySearchImmediately();
+        UpdateFilteredResults(resetWindow: true);
+        StateHasChanged();
     }
 
-    private void ToggleMatchWholeWord()
+    private async Task ToggleMatchWholeWord()
     {
+        await SyncLiveInputBeforeToggleAsync();
         MatchWholeWord = !MatchWholeWord;
         if (MatchWholeWord) ExactMatch = false;
-        ApplySearchImmediately();
+        UpdateFilteredResults(resetWindow: true);
+        StateHasChanged();
     }
 
-    private void ToggleExactMatch()
+    private async Task ToggleExactMatch()
     {
+        await SyncLiveInputBeforeToggleAsync();
         ExactMatch = !ExactMatch;
         if (ExactMatch) MatchWholeWord = false;
-        ApplySearchImmediately();
+        UpdateFilteredResults(resetWindow: true);
+        StateHasChanged();
     }
 
-    private void ToggleSearchFilter(string type, bool isChecked)
+    private async Task ToggleSearchFilter(string type, bool isChecked)
     {
+        await SyncLiveInputBeforeToggleAsync();
         if (type == "Table") _searchInTables = isChecked;
         else if (type == "View") _searchInViews = isChecked;
         else if (type == "Column") _searchInColumns = isChecked;
-        ApplySearchImmediately();
+        UpdateFilteredResults(resetWindow: true);
+        StateHasChanged();
+    }
+
+    private void ToggleAccordionExpanded(string fullName)
+    {
+        if (!_expandedTableIds.Add(fullName))
+        {
+            _expandedTableIds.Remove(fullName);
+        }
     }
 
 
@@ -3209,21 +3210,7 @@ else
     private bool HasOneToMany = false;
     private List<string>? OptimalTableOrder = null;
     private HashSet<string> IgnoredRoutingTables
-    {
-        get
-        {
-            var set = new HashSet<string>(QueryStateService.IgnoredRoutingTables, StringComparer.OrdinalIgnoreCase);
-            if (VirtualRelationshipService != null)
-            {
-                foreach (var t in VirtualRelationshipService.GetActiveNonRoutingTables())
-                {
-                    set.Add(t);
-                    set.Add(t.Replace("[", "").Replace("]", ""));
-                }
-            }
-            return set;
-        }
-    }
+        => QueryStateService.BuildEffectiveIgnoredRoutingTables(VirtualRelationshipService?.GetActiveNonRoutingTables(), SchemaService);
     private HashSet<string> IgnoredRoutingEdges => QueryStateService.IgnoredRoutingEdges;
 
     private Dictionary<string, List<AlternativeRoute>> AlternativeRoutes = new(StringComparer.OrdinalIgnoreCase);
@@ -3238,107 +3225,37 @@ else
     }
     private PathfinderJoinPlan? LastJoinPlan;
 
-    public class TableSearchResult
+    private IReadOnlyList<QueryBuilderObjectEntry> FilteredTableResults = Array.Empty<QueryBuilderObjectEntry>();
+
+    private HashSet<string> GetSelectedColumnSet()
+        => new(SelectedColumns, StringComparer.OrdinalIgnoreCase);
+
+    private void UpdateFilteredResults(bool resetWindow = false)
     {
-        public RelationObjectInfo Object { get; set; } = default!;
-        public List<ColumnInfo> MatchingColumns { get; set; } = new();
-        public string TableId { get; set; } = "";
-    }
+        FilteredTableResults = _objectFilterCache.GetFiltered(
+            SchemaService.Tables,
+            SchemaService.Views,
+            SearchCol,
+            CaseSensitive,
+            MatchWholeWord,
+            ExactMatch,
+            _searchInTables,
+            _searchInViews,
+            _searchInColumns,
+            out bool resultsUpdated);
 
-    private List<TableSearchResult> FilteredTableResults = new();
-
-    private void UpdateFilteredResults()
-    {
-        var objects = SchemaService.GetAllRelationObjects();
-        if (objects.Count == 0)
+        if (resetWindow || resultsUpdated)
         {
-            FilteredTableResults.Clear();
-            return;
-        }
-
-        bool hasSearch = !string.IsNullOrWhiteSpace(SearchCol);
-        string searchTerm = hasSearch ? SearchCol.Trim() : "";
-        StringComparison comp = CaseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
-
-        if (!hasSearch)
-        {
-            var list = new List<TableSearchResult>(objects.Count);
-            foreach (var obj in objects)
+            _visibleResultCount = Math.Min(SearchBatchSize, FilteredTableResults.Count);
+            if (resetWindow)
             {
-                if (obj.IsView && !_searchInViews) continue;
-                if (!obj.IsView && !_searchInTables) continue;
-
-                list.Add(new TableSearchResult
-                {
-                    Object = obj,
-                    MatchingColumns = obj.Columns,
-                    TableId = (obj.IsView ? "view_" : "table_") + obj.FullName.Replace(".", "_").Replace("\"", "")
-                });
-            }
-            FilteredTableResults = list;
-            return;
-        }
-
-        var filtered = new List<TableSearchResult>();
-        foreach (var obj in objects)
-        {
-            bool objectTypeEnabled = obj.IsView ? _searchInViews : _searchInTables;
-            bool objectMatches = objectTypeEnabled &&
-                SchemaObjectSearchHelper.Matches(obj.Name, obj.Schema, searchTerm, CaseSensitive, MatchWholeWord, ExactMatch);
-
-            List<ColumnInfo> matchingColumns;
-            if (objectMatches)
-            {
-                matchingColumns = obj.Columns;
-            }
-            else if (_searchInColumns)
-            {
-                matchingColumns = new List<ColumnInfo>();
-                foreach (var c in obj.Columns)
-                {
-                    bool colMatches = false;
-                    if (ExactMatch) colMatches = string.Equals(c.Name, searchTerm, comp);
-                    else if (MatchWholeWord) colMatches = MatchesWord(c.Name, searchTerm, comp);
-                    else colMatches = c.Name.Contains(searchTerm, comp);
-
-                    if (colMatches) matchingColumns.Add(c);
-                }
-            }
-            else
-            {
-                matchingColumns = new List<ColumnInfo>();
-            }
-
-            if (matchingColumns.Count > 0)
-            {
-                filtered.Add(new TableSearchResult
-                {
-                    Object = obj,
-                    MatchingColumns = matchingColumns,
-                    TableId = (obj.IsView ? "view_" : "table_") + obj.FullName.Replace(".", "_").Replace("\"", "")
-                });
+                _pendingResetScroll = true;
             }
         }
-
-        FilteredTableResults = filtered;
-    }
-
-    private static bool MatchesWord(string text, string term, StringComparison comp)
-    {
-        if (string.IsNullOrEmpty(text) || string.IsNullOrEmpty(term)) return false;
-        int startIndex = 0;
-        while (startIndex < text.Length)
+        else if (_visibleResultCount > FilteredTableResults.Count)
         {
-            int nextSep = text.IndexOfAny(WordSeparators, startIndex);
-            int len = (nextSep == -1) ? text.Length - startIndex : nextSep - startIndex;
-            if (len == term.Length && string.Compare(text, startIndex, term, 0, len, comp) == 0)
-            {
-                return true;
-            }
-            if (nextSep == -1) break;
-            startIndex = nextSep + 1;
+            _visibleResultCount = FilteredTableResults.Count;
         }
-        return false;
     }
 
     private bool IsLoading = true;
@@ -3346,8 +3263,6 @@ else
     protected override async Task OnInitializedAsync()
     {
         IsLoading = true;
-        
-        _searchColInput = SearchCol; // Sync initial value
 
         ConnectionService.OnConnectionChanged += HandleDatabaseOrConnectionChanged;
         ConnectionService.OnDatabaseSwitched += HandleDatabaseOrConnectionChanged;
@@ -3356,14 +3271,16 @@ else
         SchemaService.OnViewsLoaded += Refresh;
         SchemaService.OnRelationshipsUpdated += HandleVirtualRelationshipsChanged;
         VirtualRelationshipService.OnVirtualRelationshipsChanged += HandleVirtualRelationshipsChanged;
-        VirtualRelationshipService.OnNonRoutingTablesChanged += HandleVirtualRelationshipsChanged;
+        VirtualRelationshipService.OnNonRoutingTablesChanged += HandleNonRoutingTablesChanged;
 
         if (SchemaService.IsDatabaseConnected && !SchemaService.AreTablesLoaded && !SchemaService.IsLoadingTables)
         {
             await SchemaService.LoadSchemaAsync();
         }
 
-        UpdateFilteredResults();
+        QueryStateService.SyncAllowedNonRoutingTables(VirtualRelationshipService?.GetActiveNonRoutingTables(), SchemaService);
+
+        UpdateFilteredResults(resetWindow: true);
 
         await Task.Yield();
         
@@ -3375,11 +3292,60 @@ else
         IsLoading = false;
     }
 
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_disposed) return;
+
+        bool builderVisible = !(IsLoading || SchemaService.IsLoadingTables || SchemaService.IsLoadingViews) && SchemaService.IsDatabaseConnected;
+        if (!builderVisible || ActiveBuilderTab != "Available")
+        {
+            try { await JS.InvokeVoidAsync("qbSearchInterop.disconnectSentinel"); } catch { }
+            return;
+        }
+
+        _dotNetRef ??= DotNetObjectReference.Create(this);
+
+        bool resetScroll = _pendingResetScroll;
+        bool syncInput = _pendingSyncInputValue;
+        _pendingResetScroll = false;
+        _pendingSyncInputValue = false;
+
+        try
+        {
+            if (!string.IsNullOrEmpty(_searchInputRef.Id))
+            {
+                if (syncInput)
+                {
+                    await JS.InvokeVoidAsync("qbSearchInterop.setSearchValue", _searchInputRef, _clearSearchBtnRef, SearchCol, true);
+                }
+                await JS.InvokeVoidAsync("qbSearchInterop.attachSearchInput", _searchInputRef, _clearSearchBtnRef, _dotNetRef, SearchCol, 140);
+            }
+
+            if (resetScroll && !string.IsNullOrEmpty(_availableScrollContainerRef.Id))
+            {
+                await JS.InvokeVoidAsync("qbSearchInterop.resetScroll", _availableScrollContainerRef);
+            }
+
+            if (_visibleResultCount < FilteredTableResults.Count &&
+                !string.IsNullOrEmpty(_availableScrollContainerRef.Id) &&
+                !string.IsNullOrEmpty(_scrollSentinelRef.Id))
+            {
+                await JS.InvokeVoidAsync("qbSearchInterop.observeSentinel", _availableScrollContainerRef, _scrollSentinelRef, _dotNetRef);
+            }
+            else
+            {
+                await JS.InvokeVoidAsync("qbSearchInterop.disconnectSentinel");
+            }
+        }
+        catch { }
+    }
+
     private void Refresh()
     {
         _ = InvokeAsync(() =>
         {
-            UpdateFilteredResults();
+            _objectFilterCache.Invalidate();
+            UpdateFilteredResults(resetWindow: false);
             StateHasChanged();
         });
     }
@@ -3389,6 +3355,10 @@ else
         await InvokeAsync(async () =>
         {
             ClearAll();
+            SearchCol = string.Empty;
+            _pendingSyncInputValue = true;
+            _expandedTableIds.Clear();
+            _objectFilterCache.Invalidate();
 
             if (SchemaService.IsDatabaseConnected && !SchemaService.AreTablesLoaded && !SchemaService.IsLoadingTables)
             {
@@ -3397,7 +3367,7 @@ else
                 await SchemaService.LoadSchemaAsync();
             }
 
-            UpdateFilteredResults();
+            UpdateFilteredResults(resetWindow: true);
             IsLoading = false;
             StateHasChanged();
         });
@@ -3443,24 +3413,9 @@ else
         Generate();
     }
 
-    private bool AreAllColumnsSelected(RelationObjectInfo table)
-    {
-        return table.Columns.Count > 0 &&
-               table.Columns.All(col => SelectedColumns.Contains(GetColumnKey(table, col.Name)));
-    }
-
     private string GetColumnKey(RelationObjectInfo table, string columnName)
     {
         return $"{table.FullName}.{columnName}";
-    }
-
-    private string GetTableCheckboxId(RelationObjectInfo table)
-    {
-        return $"{(table.IsView ? "view" : "table")}-{table.Schema}-{table.Name}"
-            .Replace("[", "")
-            .Replace("]", "")
-            .Replace(".", "-")
-            .Replace(" ", "-");
     }
 
     private void UpdateJoinPath()
@@ -3767,7 +3722,7 @@ else
     {
         SelectedColumns.Clear();
 
-        IgnoredRoutingTables.Clear();
+        QueryStateService.ResetBlockedHubsForQueryReset();
         IgnoredRoutingEdges.Clear();
         IsBlockedHubsOpen = false;
         IsBlockedPathsOpen = false;
@@ -3785,10 +3740,7 @@ else
 
     private void ToggleIgnoreRoutingTable(string tableName)
     {
-        if (!IgnoredRoutingTables.Add(tableName))
-        {
-            IgnoredRoutingTables.Remove(tableName);
-        }
+        QueryStateService.ToggleIgnoredRoutingTable(tableName, VirtualRelationshipService?.GetActiveNonRoutingTables(), SchemaService);
         Generate();
     }
     
@@ -3811,7 +3763,7 @@ else
 
     private void ClearAllBlockedHubs()
     {
-        IgnoredRoutingTables.Clear();
+        QueryStateService.ClearSessionBlockedHubs(VirtualRelationshipService?.GetActiveNonRoutingTables(), SchemaService);
         IsBlockedHubsOpen = false;
         ShowClearBlockedHubsConfirmation = false;
         Generate();
@@ -3974,6 +3926,7 @@ else
 
     public void Dispose()
     {
+        _disposed = true;
         ConnectionService.OnConnectionChanged -= HandleDatabaseOrConnectionChanged;
         ConnectionService.OnDatabaseSwitched -= HandleDatabaseOrConnectionChanged;
         ThemeService.OnThemeChanged -= HandleThemeChanged;
@@ -3981,11 +3934,11 @@ else
         SchemaService.OnViewsLoaded -= Refresh;
         SchemaService.OnRelationshipsUpdated -= HandleVirtualRelationshipsChanged;
         VirtualRelationshipService.OnVirtualRelationshipsChanged -= HandleVirtualRelationshipsChanged;
-        VirtualRelationshipService.OnNonRoutingTablesChanged -= HandleVirtualRelationshipsChanged;
+        VirtualRelationshipService.OnNonRoutingTablesChanged -= HandleNonRoutingTablesChanged;
 
-        _debounceCts?.Cancel();
-        _debounceCts?.Dispose();
-        _debounceCts = null;
+        try { _ = JS.InvokeVoidAsync("qbSearchInterop.disconnectSentinel"); } catch { }
+        _dotNetRef?.Dispose();
+        _dotNetRef = null;
     }
 
     private void HandleThemeChanged()

@@ -413,6 +413,7 @@ public class QueryStateService
     // QueryBuilder.razor State
     public List<string> SelectedColumns { get; set; } = new();
     public HashSet<string> IgnoredRoutingTables { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public HashSet<string> AllowedNonRoutingTables { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public HashSet<string> IgnoredRoutingEdges { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public string TargetTable { get; set; } = "";
     public QueryMode CurrentMode { get; set; } = QueryMode.Select;
@@ -422,4 +423,135 @@ public class QueryStateService
     public bool IsQueryOutdated { get; set; } = false;
     public string GeneratedSql { get; set; } = "-- Select columns on the left to generate a query.";
     public Dictionary<string, string?> UpdateMappings { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Normalizes a table or view identifier to its canonical bracketed [schema].[name] key
+    /// so PathfinderService lookups and Query Builder Blocked Hubs stay deduplicated.
+    /// </summary>
+    public static string NormalizeHubObjectName(string? tableName, SchemaService? schemaService = null)
+    {
+        if (string.IsNullOrWhiteSpace(tableName)) return string.Empty;
+        var resolved = schemaService?.FindRelationObject(tableName)?.FullName;
+        if (!string.IsNullOrEmpty(resolved)) return resolved;
+
+        var (schema, name) = SchemaService.SplitSchemaAndName(tableName, schemaService);
+        return !string.IsNullOrEmpty(schema) ? $"[{schema}].[{name}]" : $"[{name}]";
+    }
+
+    public HashSet<string> BuildEffectiveIgnoredRoutingTables(
+        IReadOnlySet<string>? nonRoutingLookupTables,
+        SchemaService? schemaService = null)
+    {
+        var allowedNorms = AllowedNonRoutingTables
+            .Select(t => NormalizeHubObjectName(t, schemaService))
+            .Where(t => !string.IsNullOrEmpty(t))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var t in IgnoredRoutingTables)
+        {
+            var norm = NormalizeHubObjectName(t, schemaService);
+            if (!string.IsNullOrEmpty(norm)) set.Add(norm);
+        }
+
+        if (nonRoutingLookupTables != null)
+        {
+            foreach (var t in nonRoutingLookupTables)
+            {
+                var norm = NormalizeHubObjectName(t, schemaService);
+                if (!string.IsNullOrEmpty(norm) && !allowedNorms.Contains(norm))
+                {
+                    set.Add(norm);
+                }
+            }
+        }
+
+        return set;
+    }
+
+    private static bool ContainsNormalizedHub(
+        IEnumerable<string>? collection,
+        string canonicalNorm,
+        SchemaService? schemaService)
+        => collection != null && collection.Any(t =>
+            string.Equals(NormalizeHubObjectName(t, schemaService), canonicalNorm, StringComparison.OrdinalIgnoreCase));
+
+    private static void RemoveNormalizedHub(
+        HashSet<string> set,
+        string canonicalNorm,
+        SchemaService? schemaService)
+        => set.RemoveWhere(t =>
+            string.Equals(NormalizeHubObjectName(t, schemaService), canonicalNorm, StringComparison.OrdinalIgnoreCase));
+
+    public void ToggleIgnoredRoutingTable(
+        string? tableName,
+        IReadOnlySet<string>? nonRoutingLookupTables,
+        SchemaService? schemaService = null)
+    {
+        var norm = NormalizeHubObjectName(tableName, schemaService);
+        if (string.IsNullOrEmpty(norm)) return;
+
+        bool isLookupTable = ContainsNormalizedHub(nonRoutingLookupTables, norm, schemaService);
+        bool isManualBlocked = ContainsNormalizedHub(IgnoredRoutingTables, norm, schemaService);
+        bool isLookupAllowed = ContainsNormalizedHub(AllowedNonRoutingTables, norm, schemaService);
+        bool isCurrentlyBlocked = isManualBlocked || (isLookupTable && !isLookupAllowed);
+
+        if (isCurrentlyBlocked)
+        {
+            RemoveNormalizedHub(IgnoredRoutingTables, norm, schemaService);
+            if (isLookupTable)
+            {
+                AllowedNonRoutingTables.Add(norm);
+            }
+        }
+        else
+        {
+            RemoveNormalizedHub(AllowedNonRoutingTables, norm, schemaService);
+            if (!isLookupTable)
+            {
+                IgnoredRoutingTables.Add(norm);
+            }
+        }
+    }
+
+    public void ClearSessionBlockedHubs(
+        IReadOnlySet<string>? nonRoutingLookupTables,
+        SchemaService? schemaService = null)
+    {
+        IgnoredRoutingTables.Clear();
+        if (nonRoutingLookupTables == null) return;
+
+        foreach (var t in nonRoutingLookupTables)
+        {
+            var norm = NormalizeHubObjectName(t, schemaService);
+            if (!string.IsNullOrEmpty(norm))
+            {
+                AllowedNonRoutingTables.Add(norm);
+            }
+        }
+    }
+
+    public void ResetBlockedHubsForQueryReset()
+    {
+        IgnoredRoutingTables.Clear();
+        AllowedNonRoutingTables.Clear();
+    }
+
+    public void SyncAllowedNonRoutingTables(
+        IReadOnlySet<string>? nonRoutingLookupTables,
+        SchemaService? schemaService = null)
+    {
+        if (nonRoutingLookupTables == null || nonRoutingLookupTables.Count == 0)
+        {
+            AllowedNonRoutingTables.Clear();
+            return;
+        }
+
+        var activeNorms = nonRoutingLookupTables
+            .Select(t => NormalizeHubObjectName(t, schemaService))
+            .Where(t => !string.IsNullOrEmpty(t))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        AllowedNonRoutingTables.RemoveWhere(t => !activeNorms.Contains(NormalizeHubObjectName(t, schemaService)));
+    }
 }

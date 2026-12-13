@@ -9305,3 +9305,199 @@ window.initSpDebuggerGutter = function (editorId, dotNetHelper) {
         return getStore(editorId || 'query-editor').size;
     };
 })();
+
+(function () {
+    var sentinelState = {
+        observer: null,
+        container: null,
+        sentinel: null,
+        dotNetRef: null,
+        loading: false,
+        rafId: null
+    };
+
+    function syncClearUi(inputEl, clearBtnEl) {
+        if (!inputEl) return;
+        var hasText = !!(inputEl.value && inputEl.value.length > 0);
+        if (hasText) {
+            inputEl.classList.add('border-end-0');
+            if (clearBtnEl) clearBtnEl.classList.remove('d-none');
+        } else {
+            inputEl.classList.remove('border-end-0');
+            if (clearBtnEl) clearBtnEl.classList.add('d-none');
+        }
+    }
+
+    function triggerLoad() {
+        if (sentinelState.loading || !sentinelState.dotNetRef) return;
+        sentinelState.loading = true;
+        Promise.resolve(sentinelState.dotNetRef.invokeMethodAsync('LoadMoreResultsBatch'))
+            .catch(function () {
+                sentinelState.loading = false;
+            });
+    }
+
+    function checkVisibleAndLoad() {
+        if (sentinelState.loading || !sentinelState.sentinel || !sentinelState.container || !sentinelState.dotNetRef) {
+            return;
+        }
+        if (!document.body.contains(sentinelState.sentinel) || !document.body.contains(sentinelState.container)) {
+            return;
+        }
+        var cRect = sentinelState.container.getBoundingClientRect();
+        var sRect = sentinelState.sentinel.getBoundingClientRect();
+        if (cRect.height > 0 && sRect.top <= cRect.bottom + 280) {
+            triggerLoad();
+        }
+    }
+
+    window.qbSearchInterop = {
+        attachSearchInput: function (inputEl, clearBtnEl, dotNetRef, initialValue, delayMs) {
+            if (!inputEl) return;
+            inputEl._qbClearBtn = clearBtnEl || null;
+            inputEl._qbDotNetRef = dotNetRef || null;
+
+            if (inputEl._qbAttached) {
+                return;
+            }
+            inputEl._qbAttached = true;
+
+            var delay = (typeof delayMs === 'number' && delayMs >= 0) ? delayMs : 140;
+            inputEl.value = initialValue || '';
+            syncClearUi(inputEl, clearBtnEl);
+
+            var timerId = null;
+
+            function flushNow(val) {
+                if (timerId !== null) {
+                    clearTimeout(timerId);
+                    timerId = null;
+                }
+                var ref = inputEl._qbDotNetRef;
+                if (ref && document.body.contains(inputEl)) {
+                    ref.invokeMethodAsync('OnDebouncedSearchChanged', val).catch(function () {});
+                }
+            }
+
+            inputEl._qbCancelDebounce = function () {
+                if (timerId !== null) {
+                    clearTimeout(timerId);
+                    timerId = null;
+                }
+            };
+
+            inputEl.addEventListener('input', function () {
+                syncClearUi(inputEl, inputEl._qbClearBtn);
+                inputEl._qbCancelDebounce();
+                timerId = setTimeout(function () {
+                    timerId = null;
+                    flushNow(inputEl.value || '');
+                }, delay);
+            });
+
+            inputEl.addEventListener('keydown', function (e) {
+                if (e.key === 'Enter') {
+                    flushNow(inputEl.value || '');
+                } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if ((inputEl.value || '') !== '') {
+                        inputEl.value = '';
+                        syncClearUi(inputEl, inputEl._qbClearBtn);
+                        flushNow('');
+                    } else {
+                        inputEl._qbCancelDebounce();
+                    }
+                }
+            });
+        },
+
+        flushAndGetValue: function (inputEl) {
+            if (!inputEl) return '';
+            if (typeof inputEl._qbCancelDebounce === 'function') {
+                inputEl._qbCancelDebounce();
+            }
+            return inputEl.value || '';
+        },
+
+        setSearchValue: function (inputEl, clearBtnEl, value, focusInput) {
+            if (!inputEl) return;
+            if (typeof inputEl._qbCancelDebounce === 'function') {
+                inputEl._qbCancelDebounce();
+            }
+            inputEl.value = value || '';
+            syncClearUi(inputEl, clearBtnEl || inputEl._qbClearBtn);
+            if (focusInput && typeof inputEl.focus === 'function') {
+                inputEl.focus();
+            }
+        },
+
+        resetScroll: function (containerEl) {
+            if (containerEl) {
+                containerEl.scrollTop = 0;
+            }
+        },
+
+        observeSentinel: function (containerEl, sentinelEl, dotNetRef) {
+            if (!containerEl || !sentinelEl || !dotNetRef) {
+                this.disconnectSentinel();
+                return;
+            }
+
+            var sameElements = sentinelState.observer &&
+                sentinelState.container === containerEl &&
+                sentinelState.sentinel === sentinelEl;
+
+            sentinelState.dotNetRef = dotNetRef;
+            sentinelState.loading = false;
+
+            if (!sameElements) {
+                this.disconnectSentinel();
+                sentinelState.container = containerEl;
+                sentinelState.sentinel = sentinelEl;
+                sentinelState.dotNetRef = dotNetRef;
+
+                if (typeof IntersectionObserver === 'function') {
+                    sentinelState.observer = new IntersectionObserver(function (entries) {
+                        for (var i = 0; i < entries.length; i++) {
+                            if (entries[i].isIntersecting) {
+                                triggerLoad();
+                                break;
+                            }
+                        }
+                    }, {
+                        root: containerEl,
+                        rootMargin: '0px 0px 280px 0px',
+                        threshold: 0
+                    });
+                    sentinelState.observer.observe(sentinelEl);
+                }
+            }
+
+            if (sentinelState.rafId !== null && typeof cancelAnimationFrame === 'function') {
+                cancelAnimationFrame(sentinelState.rafId);
+                sentinelState.rafId = null;
+            }
+            if (typeof requestAnimationFrame === 'function') {
+                sentinelState.rafId = requestAnimationFrame(function () {
+                    sentinelState.rafId = null;
+                    checkVisibleAndLoad();
+                });
+            }
+        },
+
+        disconnectSentinel: function () {
+            if (sentinelState.rafId !== null && typeof cancelAnimationFrame === 'function') {
+                cancelAnimationFrame(sentinelState.rafId);
+                sentinelState.rafId = null;
+            }
+            if (sentinelState.observer) {
+                try { sentinelState.observer.disconnect(); } catch (e) { }
+                sentinelState.observer = null;
+            }
+            sentinelState.container = null;
+            sentinelState.sentinel = null;
+            sentinelState.loading = false;
+        }
+    };
+})();

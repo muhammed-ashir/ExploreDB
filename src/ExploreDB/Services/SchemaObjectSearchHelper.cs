@@ -109,6 +109,26 @@ public static class SchemaObjectSearchHelper
                $"[{schema}].{name}".Contains(trimmedTerm, cmp);
     }
 
+    /// <summary>
+    /// Matches a column name against an already-trimmed search term.
+    /// </summary>
+    public static bool MatchesColumnName(
+        string? columnName,
+        string trimmedTerm,
+        bool caseSensitive,
+        bool matchWholeWord,
+        bool exactMatch)
+    {
+        if (string.IsNullOrEmpty(trimmedTerm))
+            return true;
+
+        string col = columnName ?? string.Empty;
+        StringComparison cmp = caseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+        if (exactMatch) return string.Equals(col, trimmedTerm, cmp);
+        if (matchWholeWord) return ContainsWholeWordCandidate(col, trimmedTerm, cmp);
+        return col.Contains(trimmedTerm, cmp);
+    }
+
     private static bool IsBoundaryChar(char ch)
         => char.IsWhiteSpace(ch) || ch is '.' or '_' or '[' or ']';
 
