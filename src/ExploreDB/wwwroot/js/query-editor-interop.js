@@ -1495,7 +1495,7 @@ window.formatSql = (code) => {
             var indentStr = ' '.repeat(leadLen);
             var upper = tr.toUpperCase();
 
-            // 1. SELECT: move TOP ... DISTINCT ... ALL onto SELECT line; recursively format children
+            // 1. SELECT: move TOP ... DISTINCT ... ALL onto SELECT line; keep * or a single column/expression inline
             if (upper === 'SELECT' && i + 1 < len && indentOf(scopeLines[i + 1]) > leadLen) {
                 var selSlice = collectChildSlice(i, leadLen);
                 var selChildren = formatRedgateScope(selSlice.children, leadLen + 4);
@@ -1513,6 +1513,14 @@ window.formatSql = (code) => {
                         } else {
                             selChildren.shift();
                         }
+                    }
+                }
+
+                if (selChildren.length === 1) {
+                    var singleSelectItem = selChildren[0].trim();
+                    if (singleSelectItem && !/^--|^\/\*/.test(singleSelectItem)) {
+                        header += ' ' + singleSelectItem;
+                        selChildren = [];
                     }
                 }
 
