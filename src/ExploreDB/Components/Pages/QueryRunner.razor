@@ -423,7 +423,7 @@
                                 {
                                     @if (_isSearchOpen)
                                     {
-                                        <div class="position-absolute shadow-lg rounded-pill d-flex align-items-center px-2 py-1 gap-2" 
+                                        <div @key="ActiveTab.Id" class="position-absolute shadow-lg rounded-pill d-flex align-items-center px-2 py-1 gap-2" 
                                              @onmousedown:stopPropagation="true"
                                              style="top: 10px; right: 20px; z-index: 1050; background: var(--app-surface); border: 1px solid var(--app-border); backdrop-filter: blur(8px); box-shadow: 0 4px 20px rgba(0,0,0,0.35);">
                                             <i class="bi bi-search text-muted small ms-1"></i>
@@ -927,7 +927,12 @@
     [SupplyParameterFromQuery(Name = "query")]
     public string? InitialQuery { get; set; }
 
-    private string ResultTab = "Results";
+    private string ResultTab
+    {
+        get => ActiveTab.ActiveResultTab;
+        set => ActiveTab.ActiveResultTab = value;
+    }
+
     private ExploreDB.Services.QueryTab _fallbackTab = new ExploreDB.Services.QueryTab();
     private ExploreDB.Services.QueryTab ActiveTab => QueryStateService.Tabs.FirstOrDefault(t => t.Id == QueryStateService.ActiveTabId) ?? _fallbackTab;
     
@@ -937,29 +942,41 @@
     private bool ShowExportSuccess = false;
     private Action? CancelExportAction;
 
-    // Results Search & Aggregate State
-    private bool _isSearchOpen = false;
-    private string _globalSearchTerm = "";
-    private bool _searchCaseSensitive = false;
-    private bool _searchMatchWholeWord = false;
-    private bool _searchExactMatch = false;
-    private int? _searchTargetResultSetIndex = null;
-    private int? _searchTargetColumnIndex = null;
-    private string? _searchTargetColumnName = null;
-    private object? _searchTargetDataRef = null;
-
-    private bool HasActiveColumnSearchScope
+    // Results Search & Aggregate State (delegated per QueryTab)
+    private bool _isSearchOpen
     {
-        get
-        {
-            if (!_searchTargetResultSetIndex.HasValue || !_searchTargetColumnIndex.HasValue || string.IsNullOrEmpty(_searchTargetColumnName))
-                return false;
-            int idx = _searchTargetResultSetIndex.Value - 1;
-            if (idx < 0 || idx >= ActiveTab.ResultSets.Count)
-                return false;
-            return ReferenceEquals(ActiveTab.ResultSets[idx], _searchTargetDataRef);
-        }
+        get => ActiveTab.IsResultSearchOpen;
+        set => ActiveTab.IsResultSearchOpen = value;
     }
+
+    private string _globalSearchTerm
+    {
+        get => ActiveTab.ResultSearchTerm;
+        set => ActiveTab.ResultSearchTerm = value ?? "";
+    }
+
+    private bool _searchCaseSensitive
+    {
+        get => ActiveTab.ResultSearchCaseSensitive;
+        set => ActiveTab.ResultSearchCaseSensitive = value;
+    }
+
+    private bool _searchMatchWholeWord
+    {
+        get => ActiveTab.ResultSearchMatchWholeWord;
+        set => ActiveTab.ResultSearchMatchWholeWord = value;
+    }
+
+    private bool _searchExactMatch
+    {
+        get => ActiveTab.ResultSearchExactMatch;
+        set => ActiveTab.ResultSearchExactMatch = value;
+    }
+
+    private int? _searchTargetResultSetIndex => ActiveTab.ResultSearchTargetSetIndex;
+    private int? _searchTargetColumnIndex => ActiveTab.ResultSearchTargetColumnIndex;
+    private string? _searchTargetColumnName => ActiveTab.ResultSearchTargetColumnName;
+    private bool HasActiveColumnSearchScope => ActiveTab.HasActiveColumnSearchScope;
 
     private async Task FocusResultsSearchInputAsync(bool selectText = false)
     {
@@ -973,13 +990,7 @@
         catch { }
     }
 
-    private void ClearColumnSearchScope()
-    {
-        _searchTargetResultSetIndex = null;
-        _searchTargetColumnIndex = null;
-        _searchTargetColumnName = null;
-        _searchTargetDataRef = null;
-    }
+    private void ClearColumnSearchScope() => ActiveTab.ClearColumnSearchScope();
 
     private async Task ClearColumnSearchScopeAndFocusAsync()
     {
@@ -989,14 +1000,7 @@
 
     private async Task HandleSearchColumnRequested((int ResultSetIndex, int ColumnIndex, string ColumnName) scope)
     {
-        int idx = scope.ResultSetIndex - 1;
-        if (idx < 0 || idx >= ActiveTab.ResultSets.Count) return;
-
-        _searchTargetResultSetIndex = scope.ResultSetIndex;
-        _searchTargetColumnIndex = scope.ColumnIndex;
-        _searchTargetColumnName = scope.ColumnName;
-        _searchTargetDataRef = ActiveTab.ResultSets[idx];
-        _isSearchOpen = true;
+        ActiveTab.SetColumnSearchScope(scope.ResultSetIndex, scope.ColumnIndex, scope.ColumnName);
         StateHasChanged();
 
         await Task.Delay(50);
@@ -1168,7 +1172,11 @@
     }
 
     private bool IsFullScreen = false;
-    private bool IsMinimized = false;
+    private bool IsMinimized
+    {
+        get => ActiveTab.IsResultsMinimized;
+        set => ActiveTab.IsResultsMinimized = value;
+    }
 
     private void ToggleMinimize()
     {
@@ -2950,15 +2958,8 @@
             InvokeOnUiAsync = InvokeAsync,
             SetActiveResultTab = tabName =>
             {
-                if (targetTab == ActiveTab)
-                {
-                    if (targetTab.IsExecuting && !_isSearchOpen && !string.IsNullOrEmpty(_globalSearchTerm))
-                    {
-                        _globalSearchTerm = string.Empty;
-                        ClearColumnSearchScope();
-                    }
-                    ResultTab = tabName;
-                }
+                targetTab.ResetHiddenSearchFilterOnNewExecution();
+                targetTab.ActiveResultTab = tabName;
             },
             NotifyUi = StateHasChanged,
             ConfirmDangerousQueryAsync = ConfirmDangerousQueryAsync,

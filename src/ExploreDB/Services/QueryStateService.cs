@@ -177,6 +177,81 @@ public class QueryTab
     public bool HasExecuted { get; set; }
 
     [System.Text.Json.Serialization.JsonIgnore]
+    public string ActiveResultTab { get; set; } = "Results";
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsResultsMinimized { get; set; } = false;
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsResultSearchOpen { get; set; } = false;
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string ResultSearchTerm { get; set; } = "";
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool ResultSearchCaseSensitive { get; set; } = false;
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool ResultSearchMatchWholeWord { get; set; } = false;
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool ResultSearchExactMatch { get; set; } = false;
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public int? ResultSearchTargetSetIndex { get; set; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public int? ResultSearchTargetColumnIndex { get; set; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? ResultSearchTargetColumnName { get; set; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public object? ResultSearchTargetDataRef { get; set; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool HasActiveColumnSearchScope
+    {
+        get
+        {
+            if (!ResultSearchTargetSetIndex.HasValue || !ResultSearchTargetColumnIndex.HasValue || string.IsNullOrEmpty(ResultSearchTargetColumnName))
+                return false;
+            int idx = ResultSearchTargetSetIndex.Value - 1;
+            if (idx < 0 || idx >= ResultSets.Count)
+                return false;
+            return ReferenceEquals(ResultSets[idx], ResultSearchTargetDataRef);
+        }
+    }
+
+    public void ClearColumnSearchScope()
+    {
+        ResultSearchTargetSetIndex = null;
+        ResultSearchTargetColumnIndex = null;
+        ResultSearchTargetColumnName = null;
+        ResultSearchTargetDataRef = null;
+    }
+
+    public void SetColumnSearchScope(int resultSetIndex, int columnIndex, string columnName)
+    {
+        int idx = resultSetIndex - 1;
+        if (idx < 0 || idx >= ResultSets.Count) return;
+        ResultSearchTargetSetIndex = resultSetIndex;
+        ResultSearchTargetColumnIndex = columnIndex;
+        ResultSearchTargetColumnName = columnName;
+        ResultSearchTargetDataRef = ResultSets[idx];
+        IsResultSearchOpen = true;
+    }
+
+    public void ResetHiddenSearchFilterOnNewExecution()
+    {
+        if (IsExecuting && !IsResultSearchOpen && !string.IsNullOrEmpty(ResultSearchTerm))
+        {
+            ResultSearchTerm = string.Empty;
+            ClearColumnSearchScope();
+        }
+    }
+
+    [System.Text.Json.Serialization.JsonIgnore]
     public bool IsExecuting { get; set; }
 
     [System.Text.Json.Serialization.JsonIgnore]
