@@ -654,9 +654,9 @@ public class SpDebuggerService : IDisposable
         var stmtText = ExtractFragmentText(stmt, session.ProcedureDefinition);
         if (string.IsNullOrWhiteSpace(stmtText)) return;
 
-        ExtractDeclaredVarsWithTypes(stmtText, varTypes);
-        TrackTempTables(stmtText, allTempTables);
-        TrackTableVariables(stmtText, allTableVars);
+        ExtractDeclaredVarsFromAst(stmt, varTypes);
+        TrackTempTablesFromAst(stmt, allTempTables);
+        TrackTableVariablesFromAst(stmt, allTableVars);
 
         var stmtType = SpDebuggerService.GetStatementTypeName(stmt);
         var step = session.Statements.FirstOrDefault(s => s.LineNumber == stmt.StartLine && s.Column == stmt.StartColumn && s.StatementType == stmtType)
@@ -683,6 +683,60 @@ public class SpDebuggerService : IDisposable
         EmitProbes(sb, varTypes, allTempTables, allTableVars);
     }
 
+    private static void TrackTempTablesFromAst(TSqlStatement stmt, List<string> allTempTables)
+    {
+        var tokens = stmt.ScriptTokenStream;
+        if (tokens != null && stmt.FirstTokenIndex >= 0 && stmt.LastTokenIndex >= stmt.FirstTokenIndex &&
+            stmt.LastTokenIndex < tokens.Count)
+        {
+            for (int i = stmt.FirstTokenIndex; i <= stmt.LastTokenIndex; i++)
+            {
+                var tok = tokens[i];
+                if (tok.TokenType == TSqlTokenType.Identifier &&
+                    !string.IsNullOrEmpty(tok.Text) &&
+                    tok.Text[0] == '#' &&
+                    !allTempTables.Contains(tok.Text, StringComparer.OrdinalIgnoreCase))
+                {
+                    allTempTables.Add(tok.Text);
+                }
+            }
+        }
+    }
+
+    private static void TrackTableVariablesFromAst(TSqlStatement stmt, List<string> allTableVars)
+    {
+        if (stmt is DeclareTableVariableStatement tableDecl)
+        {
+            var varName = tableDecl.Body?.VariableName?.Value;
+            if (!string.IsNullOrWhiteSpace(varName) &&
+                !allTableVars.Contains(varName, StringComparer.OrdinalIgnoreCase))
+            {
+                allTableVars.Add(varName);
+            }
+        }
+    }
+
+    private static void ExtractDeclaredVarsFromAst(TSqlStatement stmt, Dictionary<string, string> varTypes)
+    {
+        if (stmt is not DeclareVariableStatement declStmt || declStmt.Declarations == null) return;
+
+        foreach (var decl in declStmt.Declarations)
+        {
+            var varName = decl.VariableName?.Value;
+            if (string.IsNullOrWhiteSpace(varName)) continue;
+
+            if (decl.DataType is SqlDataTypeReference sdt && sdt.SqlDataTypeOption == SqlDataTypeOption.Cursor)
+            {
+                continue;
+            }
+
+            if (!varTypes.ContainsKey(varName))
+            {
+                varTypes[varName] = GetDataTypeString(decl.DataType);
+            }
+        }
+    }
+
     private static void TrackTempTables(string text, List<string> allTempTables)
     {
         var ttMatches = System.Text.RegularExpressions.Regex.Matches(text, @"(?<!\w)#[a-zA-Z0-9_]+");
@@ -700,7 +754,7 @@ public class SpDebuggerService : IDisposable
         if (string.IsNullOrWhiteSpace(text)) return;
         var matches = System.Text.RegularExpressions.Regex.Matches(
             text,
-            @"(?i)(?:DECLARE\s+|,)\s*(@[a-zA-Z0-9_]+)\s+TABLE\b");
+            @"(?i)(?:DECLARE\s+|,)\s*(@[a-zA-Z0-9_]+)\s+(?:AS\s+)?TABLE\b");
         foreach (System.Text.RegularExpressions.Match match in matches)
         {
             var varName = match.Groups[1].Value;
@@ -874,6 +928,7 @@ public class SpDebuggerService : IDisposable
         SetVariableStatement => "SET",
         ExecuteStatement => "EXECUTE",
         DeclareVariableStatement => "DECLARE",
+        DeclareTableVariableStatement => "DECLARE",
         CreateTableStatement => "CREATE TABLE",
         IfStatement => "IF",
         WhileStatement => "WHILE",
@@ -881,6 +936,33 @@ public class SpDebuggerService : IDisposable
         PrintStatement => "PRINT",
         _ => "STATEMENT"
     };
+
+    internal static string GetDataTypeString(DataTypeReference? dt)
+    {
+        if (dt == null) return "VARCHAR(50)";
+        if (dt is SqlDataTypeReference sdt)
+        {
+            var name = sdt.SqlDataTypeOption.ToString().ToUpper();
+            if (sdt.Parameters.Count == 1)
+            {
+                return $"{name}({sdt.Parameters[0].Value})";
+            }
+            if (sdt.Parameters.Count == 2)
+            {
+                return $"{name}({sdt.Parameters[0].Value},{sdt.Parameters[1].Value})";
+            }
+            return name;
+        }
+        if (dt is XmlDataTypeReference)
+        {
+            return "XML";
+        }
+        if (dt is UserDataTypeReference udt)
+        {
+            return udt.Name?.BaseIdentifier?.Value ?? "VARCHAR(50)";
+        }
+        return "VARCHAR(50)";
+    }
 
     private static void ExtractDeclaredVarsWithTypes(string text, Dictionary<string, string> varTypes)
     {
@@ -901,12 +983,14 @@ public class SpDebuggerService : IDisposable
             var part = rawPart.Trim();
             if (part.StartsWith("@"))
             {
-                var tokens = part.Split(new[] { ' ', '\t', '=', ';' }, StringSplitOptions.RemoveEmptyEntries);
+                var tokens = part.Split(new[] { ' ', '\t', '\r', '\n', '=', ';', '(' }, StringSplitOptions.RemoveEmptyEntries);
                 if (tokens.Length >= 1)
                 {
                     var varName = tokens[0].TrimEnd(';', ',');
-                    // Exclude table variables
-                    if (tokens.Length >= 2 && tokens[1].Equals("TABLE", StringComparison.OrdinalIgnoreCase))
+                    // Exclude table variables (including AS TABLE and multi-line TABLE\r\n()
+                    if (tokens.Length >= 2 &&
+                        (tokens[1].Equals("TABLE", StringComparison.OrdinalIgnoreCase) ||
+                         (tokens[1].Equals("AS", StringComparison.OrdinalIgnoreCase) && tokens.Length >= 3 && tokens[2].Equals("TABLE", StringComparison.OrdinalIgnoreCase))))
                     {
                         continue;
                     }
@@ -1194,26 +1278,5 @@ internal class ProcedureAstVisitor : TSqlFragmentVisitor
 
     private string ExtractFragmentText(TSqlFragment fragment) => SpDebuggerService.ExtractFragmentText(fragment, _fullScript);
 
-    private static string GetDataTypeString(DataTypeReference? dt)
-    {
-        if (dt == null) return "VARCHAR(50)";
-        if (dt is SqlDataTypeReference sdt)
-        {
-            var name = sdt.SqlDataTypeOption.ToString().ToUpper();
-            if (sdt.Parameters.Count == 1)
-            {
-                return $"{name}({sdt.Parameters[0].Value})";
-            }
-            if (sdt.Parameters.Count == 2)
-            {
-                return $"{name}({sdt.Parameters[0].Value},{sdt.Parameters[1].Value})";
-            }
-            return name;
-        }
-        if (dt is UserDataTypeReference udt)
-        {
-            return udt.Name?.BaseIdentifier?.Value ?? "VARCHAR(50)";
-        }
-        return "VARCHAR(50)";
-    }
+    private static string GetDataTypeString(DataTypeReference? dt) => SpDebuggerService.GetDataTypeString(dt);
 }
