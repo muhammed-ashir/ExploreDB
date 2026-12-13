@@ -29,15 +29,9 @@
         <div class="modal fade show d-block update-mandatory-backdrop" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="mandatoryUpdateTitle">
             <div class="modal-dialog modal-dialog-centered update-mandatory-dialog">
                 <div class="modal-content update-mandatory-card">
-                    <div class="update-mandatory-accent"></div>
                     <div class="update-mandatory-body">
                         <div class="update-mandatory-icon">
                             <i class="bi bi-cloud-arrow-down-fill"></i>
-                        </div>
-                        <div class="update-mandatory-pill">
-                            <span>ExploreDB v@(AppEnvironmentService.VersionString)</span>
-                            <span aria-hidden="true">&bull;</span>
-                            <span>@(_updateState.IsStoreUpdate ? "Microsoft Store" : "Required Update")</span>
                         </div>
                         <h3 id="mandatoryUpdateTitle" class="update-mandatory-title">Update Required</h3>
                         <p class="update-mandatory-subtitle">
