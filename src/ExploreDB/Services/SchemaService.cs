@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Data;
 using System.Text;
 using Microsoft.Data.SqlClient;
@@ -46,6 +47,7 @@ public class TableIndexColumnInfo
 public class TableIndexInfo
 {
     public string Name { get; set; } = string.Empty;
+    public int IndexType { get; set; }
     public string TypeDesc { get; set; } = string.Empty;
     public bool IsUnique { get; set; }
     public bool IsPrimaryKey { get; set; }
@@ -54,6 +56,13 @@ public class TableIndexInfo
     public bool HasFilter { get; set; }
     public string? FilterDefinition { get; set; }
     public int FillFactor { get; set; }
+    public bool PadIndex { get; set; }
+    public bool StatisticsNoRecompute { get; set; }
+    public bool IgnoreDupKey { get; set; }
+    public bool AllowRowLocks { get; set; } = true;
+    public bool AllowPageLocks { get; set; } = true;
+    public bool? OptimizeForSequentialKey { get; set; }
+    public string? DataCompressionClause { get; set; }
     public List<TableIndexColumnInfo> Columns { get; set; } = new();
 
     public List<TableIndexColumnInfo> KeyColumns => Columns.Where(c => !c.IsIncluded).OrderBy(c => c.KeyOrdinal).ToList();
@@ -2002,6 +2011,180 @@ public class SchemaService
         }
     }
 
+    private static readonly ConcurrentDictionary<string, bool> _seqKeySupportedCache = new(StringComparer.OrdinalIgnoreCase);
+
+    private static async Task<bool> SupportsOptimizeForSequentialKeyAsync(SqlConnection conn)
+    {
+        string cacheKey = $"{conn.DataSource}|{conn.ServerVersion}";
+        if (_seqKeySupportedCache.TryGetValue(cacheKey, out bool cached))
+            return cached;
+
+        try
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT CASE WHEN COL_LENGTH('sys.indexes', 'optimize_for_sequential_key') IS NOT NULL THEN CAST(1 AS BIT) ELSE CAST(0 AS BIT) END";
+            object? result = await cmd.ExecuteScalarAsync();
+            bool supported = result != null && result != DBNull.Value && Convert.ToBoolean(result);
+            _seqKeySupportedCache[cacheKey] = supported;
+            return supported;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static async Task<Dictionary<int, List<(int PartitionNumber, string Compression)>>> ReadPartitionCompressionsAsync(SqlDataReader reader)
+    {
+        var result = new Dictionary<int, List<(int PartitionNumber, string Compression)>>();
+        while (await reader.ReadAsync())
+        {
+            int indexId = Convert.ToInt32(reader.GetValue(0));
+            int partitionNumber = Convert.ToInt32(reader.GetValue(1));
+            string compression = await reader.IsDBNullAsync(2) ? "NONE" : reader.GetString(2);
+
+            if (!result.TryGetValue(indexId, out var list))
+            {
+                list = new List<(int PartitionNumber, string Compression)>();
+                result[indexId] = list;
+            }
+            list.Add((partitionNumber, compression));
+        }
+        return result;
+    }
+
+    public static string? FormatDataCompressionClause(IReadOnlyList<(int PartitionNumber, string Compression)> partitions)
+    {
+        if (partitions == null || partitions.Count == 0)
+            return null;
+
+        var normalized = new List<(int PartitionNumber, string Compression)>(partitions.Count);
+        bool anyCompressed = false;
+        string? firstCompression = null;
+        bool allSame = true;
+
+        for (int i = 0; i < partitions.Count; i++)
+        {
+            string comp = string.IsNullOrWhiteSpace(partitions[i].Compression)
+                ? "NONE"
+                : partitions[i].Compression.Trim().ToUpperInvariant();
+
+            if (!string.Equals(comp, "NONE", StringComparison.Ordinal))
+                anyCompressed = true;
+
+            if (firstCompression == null)
+                firstCompression = comp;
+            else if (!string.Equals(firstCompression, comp, StringComparison.Ordinal))
+                allSame = false;
+
+            normalized.Add((partitions[i].PartitionNumber, comp));
+        }
+
+        if (!anyCompressed || firstCompression == null)
+            return null;
+
+        if (allSame)
+            return $"DATA_COMPRESSION = {firstCompression}";
+
+        normalized.Sort((a, b) => a.PartitionNumber.CompareTo(b.PartitionNumber));
+
+        var byCompression = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+        var compressionOrder = new List<string>();
+        foreach (var (partNum, comp) in normalized)
+        {
+            if (!byCompression.TryGetValue(comp, out var list))
+            {
+                list = new List<int>();
+                byCompression[comp] = list;
+                compressionOrder.Add(comp);
+            }
+            list.Add(partNum);
+        }
+
+        var parts = new List<string>(compressionOrder.Count);
+        foreach (string comp in compressionOrder)
+        {
+            var nums = byCompression[comp];
+            var ranges = new List<string>();
+            int runStart = nums[0];
+            int runEnd = nums[0];
+
+            for (int i = 1; i < nums.Count; i++)
+            {
+                if (nums[i] == runEnd)
+                    continue;
+
+                if (nums[i] == runEnd + 1)
+                {
+                    runEnd = nums[i];
+                }
+                else
+                {
+                    ranges.Add(runStart == runEnd ? $"{runStart}" : $"{runStart} TO {runEnd}");
+                    runStart = nums[i];
+                    runEnd = nums[i];
+                }
+            }
+            ranges.Add(runStart == runEnd ? $"{runStart}" : $"{runStart} TO {runEnd}");
+            parts.Add($"DATA_COMPRESSION = {comp} ON PARTITIONS ({string.Join(", ", ranges)})");
+        }
+
+        return string.Join(", ", parts);
+    }
+
+    public static string BuildIndexWithClause(TableIndexInfo? idx)
+    {
+        if (idx == null)
+            return string.Empty;
+
+        string typeDesc = idx.TypeDesc ?? string.Empty;
+        bool isColumnstore = idx.IndexType is 5 or 6 || typeDesc.Contains("COLUMNSTORE", StringComparison.OrdinalIgnoreCase);
+        bool isHash = idx.IndexType == 7 || typeDesc.Contains("HASH", StringComparison.OrdinalIgnoreCase);
+        bool isXml = idx.IndexType == 3 || string.Equals(typeDesc, "XML", StringComparison.OrdinalIgnoreCase);
+        bool isSpatial = idx.IndexType == 4 || string.Equals(typeDesc, "SPATIAL", StringComparison.OrdinalIgnoreCase);
+
+        if (isHash)
+            return string.Empty;
+
+        var opts = new List<string>();
+        if (isColumnstore)
+        {
+            if (!string.IsNullOrEmpty(idx.DataCompressionClause) &&
+                !string.Equals(idx.DataCompressionClause, "DATA_COMPRESSION = COLUMNSTORE", StringComparison.OrdinalIgnoreCase))
+            {
+                opts.Add(idx.DataCompressionClause);
+            }
+
+            return opts.Count > 0 ? $"WITH ({string.Join(", ", opts)})" : string.Empty;
+        }
+
+        if (idx.PadIndex)
+            opts.Add("PAD_INDEX = ON");
+
+        if (!isXml && idx.StatisticsNoRecompute)
+            opts.Add("STATISTICS_NORECOMPUTE = ON");
+
+        if (!isXml && !isSpatial && idx.IgnoreDupKey)
+            opts.Add("IGNORE_DUP_KEY = ON");
+
+        if (!idx.AllowRowLocks)
+            opts.Add("ALLOW_ROW_LOCKS = OFF");
+
+        if (!idx.AllowPageLocks)
+            opts.Add("ALLOW_PAGE_LOCKS = OFF");
+
+        if (idx.FillFactor > 0)
+            opts.Add($"FILLFACTOR = {idx.FillFactor}");
+
+        if (!isXml && !isSpatial && idx.OptimizeForSequentialKey == true)
+            opts.Add("OPTIMIZE_FOR_SEQUENTIAL_KEY = ON");
+
+        if (!isXml && !string.IsNullOrEmpty(idx.DataCompressionClause))
+            opts.Add(idx.DataCompressionClause);
+
+        return opts.Count > 0 ? $"WITH ({string.Join(", ", opts)})" : string.Empty;
+    }
+
     public async Task LoadTableIndexesAsync(string fullName)
     {
         var table = Tables.FirstOrDefault(t => t.FullName.Equals(fullName, StringComparison.OrdinalIgnoreCase));
@@ -2010,6 +2193,12 @@ public class SchemaService
         try
         {
             using var conn = new SqlConnection(_connectionService.ConnectionString);
+            await conn.OpenAsync();
+            bool hasSeqKey = await SupportsOptimizeForSequentialKeyAsync(conn);
+            string seqKeySelect = hasSeqKey
+                ? "i.optimize_for_sequential_key AS OptimizeForSequentialKey,"
+                : "CAST(NULL AS BIT) AS OptimizeForSequentialKey,";
+
             var sql = @"
                 SET TRANSACTION ISOLATION LEVEL READ UNCOMMITTED;
 
@@ -2019,6 +2208,7 @@ public class SchemaService
                     SELECT
                         i.index_id AS IndexId,
                         i.name AS IndexName,
+                        CAST(i.type AS INT) AS IndexType,
                         i.type_desc AS TypeDesc,
                         i.is_unique AS IsUnique,
                         i.is_primary_key AS IsPrimaryKey,
@@ -2027,26 +2217,41 @@ public class SchemaService
                         i.has_filter AS HasFilter,
                         i.filter_definition AS FilterDefinition,
                         i.fill_factor AS IndexFillFactor,
+                        i.is_padded AS IsPadded,
+                        ISNULL(st.no_recompute, 0) AS StatisticsNoRecompute,
+                        i.ignore_dup_key AS IgnoreDupKey,
+                        i.allow_row_locks AS AllowRowLocks,
+                        i.allow_page_locks AS AllowPageLocks,
+                        /*SEQ_KEY_SELECT*/
                         c.name AS ColumnName,
                         ic.key_ordinal AS KeyOrdinal,
                         ic.is_descending_key AS IsDescending,
                         ic.is_included_column AS IsIncluded
                     FROM sys.indexes i
+                    LEFT JOIN sys.stats st ON st.object_id = i.object_id AND st.stats_id = i.index_id
                     LEFT JOIN sys.index_columns ic ON i.object_id = ic.object_id AND i.index_id = ic.index_id
                     LEFT JOIN sys.columns c ON ic.object_id = c.object_id AND ic.column_id = c.column_id
                     WHERE i.object_id = @TableId
                       AND i.type > 0
                       AND i.name IS NOT NULL
                     ORDER BY i.is_primary_key DESC, i.index_id, ic.is_included_column, ic.key_ordinal, ic.index_column_id;
+
+                    SELECT
+                        p.index_id AS IndexId,
+                        p.partition_number AS PartitionNumber,
+                        p.data_compression_desc AS DataCompression
+                    FROM sys.partitions p
+                    WHERE p.object_id = @TableId
+                      AND p.index_id > 0
+                    ORDER BY p.index_id, p.partition_number;
                 END
-            ";
+            ".Replace("/*SEQ_KEY_SELECT*/", seqKeySelect);
 
             using var cmd = conn.CreateCommand();
             cmd.CommandText = sql;
             cmd.Parameters.AddWithValue("@FullName", fullName);
             cmd.CommandTimeout = 300;
 
-            await conn.OpenAsync();
             using var reader = await cmd.ExecuteReaderAsync();
 
             var indexMap = new Dictionary<int, TableIndexInfo>();
@@ -2059,28 +2264,47 @@ public class SchemaService
                     idx = new TableIndexInfo
                     {
                         Name = reader.GetString(1),
-                        TypeDesc = await reader.IsDBNullAsync(2) ? string.Empty : reader.GetString(2),
-                        IsUnique = reader.GetBoolean(3),
-                        IsPrimaryKey = reader.GetBoolean(4),
-                        IsUniqueConstraint = reader.GetBoolean(5),
-                        IsDisabled = reader.GetBoolean(6),
-                        HasFilter = reader.GetBoolean(7),
-                        FilterDefinition = await reader.IsDBNullAsync(8) ? null : reader.GetString(8),
-                        FillFactor = await reader.IsDBNullAsync(9) ? 0 : Convert.ToInt32(reader.GetValue(9))
+                        IndexType = await reader.IsDBNullAsync(2) ? 0 : Convert.ToInt32(reader.GetValue(2)),
+                        TypeDesc = await reader.IsDBNullAsync(3) ? string.Empty : reader.GetString(3),
+                        IsUnique = reader.GetBoolean(4),
+                        IsPrimaryKey = reader.GetBoolean(5),
+                        IsUniqueConstraint = reader.GetBoolean(6),
+                        IsDisabled = reader.GetBoolean(7),
+                        HasFilter = reader.GetBoolean(8),
+                        FilterDefinition = await reader.IsDBNullAsync(9) ? null : reader.GetString(9),
+                        FillFactor = await reader.IsDBNullAsync(10) ? 0 : Convert.ToInt32(reader.GetValue(10)),
+                        PadIndex = !await reader.IsDBNullAsync(11) && Convert.ToBoolean(reader.GetValue(11)),
+                        StatisticsNoRecompute = !await reader.IsDBNullAsync(12) && Convert.ToBoolean(reader.GetValue(12)),
+                        IgnoreDupKey = !await reader.IsDBNullAsync(13) && Convert.ToBoolean(reader.GetValue(13)),
+                        AllowRowLocks = await reader.IsDBNullAsync(14) || Convert.ToBoolean(reader.GetValue(14)),
+                        AllowPageLocks = await reader.IsDBNullAsync(15) || Convert.ToBoolean(reader.GetValue(15)),
+                        OptimizeForSequentialKey = await reader.IsDBNullAsync(16) ? null : Convert.ToBoolean(reader.GetValue(16))
                     };
                     indexMap[indexId] = idx;
                     ordered.Add(idx);
                 }
 
-                if (!await reader.IsDBNullAsync(10))
+                if (!await reader.IsDBNullAsync(17))
                 {
                     idx.Columns.Add(new TableIndexColumnInfo
                     {
-                        Name = reader.GetString(10),
-                        KeyOrdinal = await reader.IsDBNullAsync(11) ? 0 : Convert.ToInt32(reader.GetValue(11)),
-                        IsDescending = !await reader.IsDBNullAsync(12) && reader.GetBoolean(12),
-                        IsIncluded = !await reader.IsDBNullAsync(13) && reader.GetBoolean(13)
+                        Name = reader.GetString(17),
+                        KeyOrdinal = await reader.IsDBNullAsync(18) ? 0 : Convert.ToInt32(reader.GetValue(18)),
+                        IsDescending = !await reader.IsDBNullAsync(19) && Convert.ToBoolean(reader.GetValue(19)),
+                        IsIncluded = !await reader.IsDBNullAsync(20) && Convert.ToBoolean(reader.GetValue(20))
                     });
+                }
+            }
+
+            if (await reader.NextResultAsync())
+            {
+                var partitionCompressions = await ReadPartitionCompressionsAsync(reader);
+                foreach (var (indexId, idx) in indexMap)
+                {
+                    if (partitionCompressions.TryGetValue(indexId, out var parts))
+                    {
+                        idx.DataCompressionClause = FormatDataCompressionClause(parts);
+                    }
                 }
             }
 
@@ -2528,6 +2752,10 @@ public class SchemaService
         {
             using var conn = new SqlConnection(connectionString);
             await conn.OpenAsync();
+            bool hasSeqKey = await SupportsOptimizeForSequentialKeyAsync(conn);
+            string seqKeySelect = hasSeqKey
+                ? "i.optimize_for_sequential_key AS OptimizeForSequentialKey,"
+                : "CAST(NULL AS BIT) AS OptimizeForSequentialKey,";
 
             using var cmd = conn.CreateCommand();
             cmd.CommandText = @"
@@ -2563,12 +2791,22 @@ ORDER BY c.column_id;
 SELECT 
     kc.name AS ConstraintName,
     kc.type AS ConstraintType,
+    i.index_id AS IndexId,
+    CAST(i.type AS INT) AS IndexTypeCode,
     i.type_desc AS IndexTypeDesc,
+    i.fill_factor AS IndexFillFactor,
+    i.is_padded AS IsPadded,
+    ISNULL(st.no_recompute, 0) AS StatisticsNoRecompute,
+    i.ignore_dup_key AS IgnoreDupKey,
+    i.allow_row_locks AS AllowRowLocks,
+    i.allow_page_locks AS AllowPageLocks,
+    /*SEQ_KEY_SELECT*/
     c.name AS ColumnName,
     ic.key_ordinal AS KeyOrdinal,
     ic.is_descending_key AS IsDescending
 FROM sys.key_constraints kc
 JOIN sys.indexes i ON kc.parent_object_id = i.object_id AND kc.unique_index_id = i.index_id
+LEFT JOIN sys.stats st ON st.object_id = i.object_id AND st.stats_id = i.index_id
 JOIN sys.index_columns ic ON i.object_id = ic.object_id AND i.index_id = ic.index_id
 JOIN sys.columns c ON ic.object_id = c.object_id AND ic.column_id = c.column_id
 WHERE kc.parent_object_id = OBJECT_ID(@FullName)
@@ -2604,15 +2842,25 @@ WHERE ck.parent_object_id = OBJECT_ID(@FullName);
 
 -- 5. Secondary Indexes (Non-PK, Non-UQ)
 SELECT 
+    i.index_id AS IndexId,
     i.name AS IndexName,
     i.is_unique AS IsUnique,
+    CAST(i.type AS INT) AS IndexTypeCode,
     i.type_desc AS IndexType,
     ISNULL(i.filter_definition, '') AS FilterDefinition,
+    i.fill_factor AS IndexFillFactor,
+    i.is_padded AS IsPadded,
+    ISNULL(st.no_recompute, 0) AS StatisticsNoRecompute,
+    i.ignore_dup_key AS IgnoreDupKey,
+    i.allow_row_locks AS AllowRowLocks,
+    i.allow_page_locks AS AllowPageLocks,
+    /*SEQ_KEY_SELECT*/
     c.name AS ColumnName,
     ic.key_ordinal AS KeyOrdinal,
     ic.is_descending_key AS IsDescending,
     ic.is_included_column AS IsIncluded
 FROM sys.indexes i
+LEFT JOIN sys.stats st ON st.object_id = i.object_id AND st.stats_id = i.index_id
 JOIN sys.index_columns ic ON i.object_id = ic.object_id AND i.index_id = ic.index_id
 JOIN sys.columns c ON ic.object_id = c.object_id AND ic.column_id = c.column_id
 WHERE i.object_id = OBJECT_ID(@FullName)
@@ -2620,7 +2868,17 @@ WHERE i.object_id = OBJECT_ID(@FullName)
   AND i.is_unique_constraint = 0
   AND i.type > 0
 ORDER BY i.name, ic.is_included_column, ic.key_ordinal;
-";
+
+-- 6. Partition Data Compression
+SELECT
+    p.index_id AS IndexId,
+    p.partition_number AS PartitionNumber,
+    p.data_compression_desc AS DataCompression
+FROM sys.partitions p
+WHERE p.object_id = OBJECT_ID(@FullName)
+  AND p.index_id > 0
+ORDER BY p.index_id, p.partition_number;
+".Replace("/*SEQ_KEY_SELECT*/", seqKeySelect);
             cmd.Parameters.AddWithValue("@FullName", fullName);
 
             using var reader = await cmd.ExecuteReaderAsync();
@@ -2686,28 +2944,44 @@ ORDER BY i.name, ic.is_included_column, ic.key_ordinal;
 
             // 2. Primary Key & Unique Constraints
             await reader.NextResultAsync();
-            var keyConstraints = new Dictionary<string, (string Type, string IndexDesc, List<(string Col, bool IsDesc)> Cols)>();
+            var keyConstraints = new Dictionary<int, (string Type, TableIndexInfo Index)>();
+            var keyConstraintOrder = new List<int>();
             while (await reader.ReadAsync())
             {
                 string name = reader["ConstraintName"].ToString()!;
                 string type = reader["ConstraintType"].ToString()!;
-                string idxDesc = reader["IndexTypeDesc"].ToString()!;
+                int indexId = Convert.ToInt32(reader["IndexId"]);
                 string col = reader["ColumnName"].ToString()!;
                 bool isDesc = Convert.ToBoolean(reader["IsDescending"]);
 
-                if (!keyConstraints.TryGetValue(name, out var entry))
+                if (!keyConstraints.TryGetValue(indexId, out var entry))
                 {
-                    entry = (type, idxDesc, new List<(string Col, bool IsDesc)>());
-                    keyConstraints[name] = entry;
+                    var idxInfo = new TableIndexInfo
+                    {
+                        Name = name,
+                        IndexType = Convert.ToInt32(reader["IndexTypeCode"]),
+                        TypeDesc = reader["IndexTypeDesc"].ToString()!,
+                        IsPrimaryKey = type.Trim().Equals("PK", StringComparison.OrdinalIgnoreCase),
+                        IsUniqueConstraint = !type.Trim().Equals("PK", StringComparison.OrdinalIgnoreCase),
+                        FillFactor = reader["IndexFillFactor"] == DBNull.Value ? 0 : Convert.ToInt32(reader["IndexFillFactor"]),
+                        PadIndex = reader["IsPadded"] != DBNull.Value && Convert.ToBoolean(reader["IsPadded"]),
+                        StatisticsNoRecompute = reader["StatisticsNoRecompute"] != DBNull.Value && Convert.ToBoolean(reader["StatisticsNoRecompute"]),
+                        IgnoreDupKey = reader["IgnoreDupKey"] != DBNull.Value && Convert.ToBoolean(reader["IgnoreDupKey"]),
+                        AllowRowLocks = reader["AllowRowLocks"] == DBNull.Value || Convert.ToBoolean(reader["AllowRowLocks"]),
+                        AllowPageLocks = reader["AllowPageLocks"] == DBNull.Value || Convert.ToBoolean(reader["AllowPageLocks"]),
+                        OptimizeForSequentialKey = reader["OptimizeForSequentialKey"] == DBNull.Value ? null : Convert.ToBoolean(reader["OptimizeForSequentialKey"])
+                    };
+                    entry = (type, idxInfo);
+                    keyConstraints[indexId] = entry;
+                    keyConstraintOrder.Add(indexId);
                 }
-                entry.Cols.Add((col, isDesc));
-            }
-
-            foreach (var (name, entry) in keyConstraints)
-            {
-                string typeLabel = entry.Type.Trim().Equals("PK", StringComparison.OrdinalIgnoreCase) ? "PRIMARY KEY" : "UNIQUE";
-                string colsStr = string.Join(", ", entry.Cols.Select(c => $"[{c.Col}]" + (c.IsDesc ? " DESC" : " ASC")));
-                colDefinitions.Add($"    CONSTRAINT [{name}] {typeLabel} {entry.IndexDesc} ({colsStr})");
+                entry.Index.Columns.Add(new TableIndexColumnInfo
+                {
+                    Name = col,
+                    KeyOrdinal = Convert.ToInt32(reader["KeyOrdinal"]),
+                    IsDescending = isDesc,
+                    IsIncluded = false
+                });
             }
 
             // 3. Foreign Key Constraints
@@ -2733,6 +3007,7 @@ ORDER BY i.name, ic.is_included_column, ic.key_ordinal;
                 entry.Cols.Add((fromCol, toCol));
             }
 
+            var fkDefinitions = new List<string>();
             foreach (var (fkName, entry) in fks)
             {
                 string fromCols = string.Join(", ", entry.Cols.Select(c => $"[{c.FromCol}]"));
@@ -2747,41 +3022,91 @@ ORDER BY i.name, ic.is_included_column, ic.key_ordinal;
                 {
                     sbFk.Append($" ON UPDATE {entry.UpdAction.Replace("_", " ")}");
                 }
-                colDefinitions.Add(sbFk.ToString());
+                fkDefinitions.Add(sbFk.ToString());
             }
 
             // 4. Check Constraints
             await reader.NextResultAsync();
+            var checkDefinitions = new List<string>();
             while (await reader.ReadAsync())
             {
                 string name = reader["ConstraintName"].ToString()!;
                 string def = reader["CheckDefinition"].ToString()!;
-                colDefinitions.Add($"    CONSTRAINT [{name}] CHECK {def}");
+                checkDefinitions.Add($"    CONSTRAINT [{name}] CHECK {def}");
             }
 
             // 5. Secondary Indexes
             await reader.NextResultAsync();
-            var indexes = new Dictionary<string, (bool IsUnique, string IndexType, string Filter, List<(string Col, bool IsDesc)> Keys, List<string> Includes)>();
+            var indexes = new Dictionary<int, TableIndexInfo>();
+            var indexOrder = new List<int>();
             while (await reader.ReadAsync())
             {
+                int indexId = Convert.ToInt32(reader["IndexId"]);
                 string idxName = reader["IndexName"].ToString()!;
-                bool isUnique = Convert.ToBoolean(reader["IsUnique"]);
-                string idxType = reader["IndexType"].ToString()!;
                 string filter = reader["FilterDefinition"].ToString()!;
                 string col = reader["ColumnName"].ToString()!;
                 bool isDesc = Convert.ToBoolean(reader["IsDescending"]);
                 bool isInc = Convert.ToBoolean(reader["IsIncluded"]);
 
-                if (!indexes.TryGetValue(idxName, out var entry))
+                if (!indexes.TryGetValue(indexId, out var entry))
                 {
-                    entry = (isUnique, idxType, filter, new List<(string, bool)>(), new List<string>());
-                    indexes[idxName] = entry;
+                    entry = new TableIndexInfo
+                    {
+                        Name = idxName,
+                        IndexType = Convert.ToInt32(reader["IndexTypeCode"]),
+                        TypeDesc = reader["IndexType"].ToString()!,
+                        IsUnique = Convert.ToBoolean(reader["IsUnique"]),
+                        HasFilter = !string.IsNullOrEmpty(filter),
+                        FilterDefinition = string.IsNullOrEmpty(filter) ? null : filter,
+                        FillFactor = reader["IndexFillFactor"] == DBNull.Value ? 0 : Convert.ToInt32(reader["IndexFillFactor"]),
+                        PadIndex = reader["IsPadded"] != DBNull.Value && Convert.ToBoolean(reader["IsPadded"]),
+                        StatisticsNoRecompute = reader["StatisticsNoRecompute"] != DBNull.Value && Convert.ToBoolean(reader["StatisticsNoRecompute"]),
+                        IgnoreDupKey = reader["IgnoreDupKey"] != DBNull.Value && Convert.ToBoolean(reader["IgnoreDupKey"]),
+                        AllowRowLocks = reader["AllowRowLocks"] == DBNull.Value || Convert.ToBoolean(reader["AllowRowLocks"]),
+                        AllowPageLocks = reader["AllowPageLocks"] == DBNull.Value || Convert.ToBoolean(reader["AllowPageLocks"]),
+                        OptimizeForSequentialKey = reader["OptimizeForSequentialKey"] == DBNull.Value ? null : Convert.ToBoolean(reader["OptimizeForSequentialKey"])
+                    };
+                    indexes[indexId] = entry;
+                    indexOrder.Add(indexId);
                 }
-                if (isInc)
-                    entry.Includes.Add(col);
-                else
-                    entry.Keys.Add((col, isDesc));
+
+                entry.Columns.Add(new TableIndexColumnInfo
+                {
+                    Name = col,
+                    KeyOrdinal = Convert.ToInt32(reader["KeyOrdinal"]),
+                    IsDescending = isDesc,
+                    IsIncluded = isInc
+                });
             }
+
+            // 6. Partition Data Compression
+            if (await reader.NextResultAsync())
+            {
+                var partitionCompressions = await ReadPartitionCompressionsAsync(reader);
+                foreach (int indexId in keyConstraintOrder)
+                {
+                    if (partitionCompressions.TryGetValue(indexId, out var parts))
+                        keyConstraints[indexId].Index.DataCompressionClause = FormatDataCompressionClause(parts);
+                }
+                foreach (int indexId in indexOrder)
+                {
+                    if (partitionCompressions.TryGetValue(indexId, out var parts))
+                        indexes[indexId].DataCompressionClause = FormatDataCompressionClause(parts);
+                }
+            }
+
+            foreach (int indexId in keyConstraintOrder)
+            {
+                var (type, entry) = keyConstraints[indexId];
+                string typeLabel = type.Trim().Equals("PK", StringComparison.OrdinalIgnoreCase) ? "PRIMARY KEY" : "UNIQUE";
+                string colsStr = string.Join(", ", entry.Columns.Select(c => $"[{c.Name}]" + (c.IsDescending ? " DESC" : " ASC")));
+                string withClause = BuildIndexWithClause(entry);
+                string withSuffix = string.IsNullOrEmpty(withClause) ? string.Empty : $" {withClause}";
+                colDefinitions.Add($"    CONSTRAINT [{entry.Name}] {typeLabel} {entry.TypeDesc} ({colsStr}){withSuffix}");
+            }
+
+            colDefinitions.AddRange(fkDefinitions);
+            colDefinitions.AddRange(checkDefinitions);
 
             if (colDefinitions.Count == 0)
             {
@@ -2797,22 +3122,28 @@ ORDER BY i.name, ic.is_included_column, ic.key_ordinal;
             sb.AppendLine(");");
             sb.AppendLine("GO");
 
-            if (indexes.Count > 0)
+            if (indexOrder.Count > 0)
             {
     
                 sb.AppendLine();
-                foreach (var (idxName, entry) in indexes)
+                foreach (int indexId in indexOrder)
                 {
+                    var entry = indexes[indexId];
                     string uqStr = entry.IsUnique ? "UNIQUE " : "";
-                    string keyCols = string.Join(", ", entry.Keys.Select(k => $"[{k.Col}]" + (k.IsDesc ? " DESC" : " ASC")));
-                    sb.Append($"CREATE {uqStr}{entry.IndexType} INDEX [{idxName}] ON {fullName} ({keyCols})");
-                    if (entry.Includes.Count > 0)
+                    string keyCols = string.Join(", ", entry.KeyColumns.Select(k => $"[{k.Name}]" + (k.IsDescending ? " DESC" : " ASC")));
+                    sb.Append($"CREATE {uqStr}{entry.TypeDesc} INDEX [{entry.Name}] ON {fullName} ({keyCols})");
+                    if (entry.IncludedColumns.Count > 0)
                     {
-                        sb.Append($" INCLUDE ({string.Join(", ", entry.Includes.Select(c => $"[{c}]"))})");
+                        sb.Append($" INCLUDE ({string.Join(", ", entry.IncludedColumns.Select(c => $"[{c.Name}]"))})");
                     }
-                    if (!string.IsNullOrEmpty(entry.Filter))
+                    if (!string.IsNullOrEmpty(entry.FilterDefinition))
                     {
-                        sb.Append($" WHERE {entry.Filter}");
+                        sb.Append($" WHERE {entry.FilterDefinition}");
+                    }
+                    string withClause = BuildIndexWithClause(entry);
+                    if (!string.IsNullOrEmpty(withClause))
+                    {
+                        sb.Append($" {withClause}");
                     }
                     sb.AppendLine(";");
                     sb.AppendLine("GO");

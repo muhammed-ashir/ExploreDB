@@ -1408,10 +1408,11 @@
             }
         }
 
-        if (idx.FillFactor > 0)
+        var withClause = SchemaService.BuildIndexWithClause(idx);
+        if (!string.IsNullOrEmpty(withClause))
         {
             sb.AppendLine();
-            sb.Append($"    WITH (FILLFACTOR = {idx.FillFactor})");
+            sb.Append($"    {withClause}");
         }
 
         sb.Append(';');
