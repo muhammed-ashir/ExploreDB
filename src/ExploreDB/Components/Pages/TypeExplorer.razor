@@ -224,8 +224,12 @@ else
 
     private void Refresh()
     {
-        _filterCache.Invalidate();
-        InvokeAsync(StateHasChanged);
+        InvokeAsync(() =>
+        {
+            _filterCache.Invalidate();
+            CurrentPage = 1;
+            StateHasChanged();
+        });
     }
 
     private void SetPage(int page)
