@@ -28,18 +28,7 @@ public class StoreUpdateService
         try
         {
             _logger.LogInformation("Checking for Microsoft Store updates...");
-            var storeContext = StoreContext.GetDefault();
-            
-            var mainWindow = System.Windows.Application.Current?.MainWindow;
-            if (mainWindow != null)
-            {
-                var hwnd = new System.Windows.Interop.WindowInteropHelper(mainWindow).Handle;
-                WinRT.Interop.InitializeWithWindow.Initialize(storeContext, hwnd);
-            }
-            else
-            {
-                _logger.LogWarning("StoreUpdateService: MainWindow is null, StoreContext initialized without explicit HWND.");
-            }
+            var storeContext = await GetInitializedStoreContextAsync();
 
             var updates = await storeContext.GetAppAndOptionalStorePackageUpdatesAsync();
             int count = updates?.Count ?? 0;
@@ -73,14 +62,7 @@ public class StoreUpdateService
         try
         {
             _logger.LogInformation("Initiating download and installation of Microsoft Store updates...");
-            var storeContext = StoreContext.GetDefault();
-            
-            var mainWindow = System.Windows.Application.Current?.MainWindow;
-            if (mainWindow != null)
-            {
-                var hwnd = new System.Windows.Interop.WindowInteropHelper(mainWindow).Handle;
-                WinRT.Interop.InitializeWithWindow.Initialize(storeContext, hwnd);
-            }
+            var storeContext = await GetInitializedStoreContextAsync();
 
             var updates = await storeContext.GetAppAndOptionalStorePackageUpdatesAsync();
             if (updates != null && updates.Count > 0)
@@ -121,4 +103,41 @@ public class StoreUpdateService
 #endif
         return false;
     }
+
+#if WINDOWS
+    private async Task<StoreContext> GetInitializedStoreContextAsync()
+    {
+        var app = System.Windows.Application.Current;
+        if (app?.Dispatcher != null && !app.Dispatcher.CheckAccess())
+        {
+            return await app.Dispatcher.InvokeAsync(CreateStoreContextOnUiThread).Task;
+        }
+
+        return CreateStoreContextOnUiThread();
+    }
+
+    private StoreContext CreateStoreContextOnUiThread()
+    {
+        var storeContext = StoreContext.GetDefault();
+        var mainWindow = System.Windows.Application.Current?.MainWindow;
+        if (mainWindow != null)
+        {
+            var hwnd = new System.Windows.Interop.WindowInteropHelper(mainWindow).Handle;
+            if (hwnd != IntPtr.Zero)
+            {
+                WinRT.Interop.InitializeWithWindow.Initialize(storeContext, hwnd);
+            }
+            else
+            {
+                _logger.LogWarning("StoreUpdateService: MainWindow handle is zero, StoreContext initialized without explicit HWND.");
+            }
+        }
+        else
+        {
+            _logger.LogWarning("StoreUpdateService: MainWindow is null, StoreContext initialized without explicit HWND.");
+        }
+
+        return storeContext;
+    }
+#endif
 }

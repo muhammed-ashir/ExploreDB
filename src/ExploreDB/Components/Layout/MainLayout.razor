@@ -11,7 +11,7 @@
 @inject WindowManagerService WindowManager
 @inject UserSettingsService UserSettingsService
 
-<div class="container-fluid p-0">
+<div class="app-layout-root container-fluid p-0">
     <ClipboardBridge />
     @if (IsSwitchingDatabaseGlobal)
     {
@@ -24,103 +24,194 @@
         </div>
     }
 
-    @if (UpdateInfo != null)
+    @if (_updateState.IsMandatoryModalVisible)
     {
-        @if (UpdateInfo.IsMandatory)
-        {
-            <div class="modal fade show d-block" style="background: rgba(0,0,0,0.8); backdrop-filter: blur(10px); z-index: 3000;">
-                <div class="modal-dialog modal-dialog-centered">
-                    <div class="modal-content glass-card border-0 text-white" style="background-color: rgba(13, 110, 253, 0.2); border: 1px solid rgba(13, 110, 253, 0.4) !important;">
-                        <div class="modal-body text-center p-5">
-                            <h3 class="fw-bold mb-3">🚨 Update Required</h3>
-                            <p class="mb-4 text-light">An update is required to continue using ExploreDB. You must update to the latest version before proceeding.</p>
-                            
-                            @if (DownloadFailed)
-                            {
-                                <div class="mb-3 text-danger small">
-                                    Automatic download failed.<br/>
-                                    <a href="#" @onclick="FallbackUpdate" @onclick:preventDefault class="fw-bold text-decoration-underline text-danger">Click here to download via Browser instead.</a>
-                                </div>
-                            }
-                            @if (InstallerLaunched)
-                            {
-                                <div class="mb-3 text-success fw-bold p-3 rounded" style="background: rgba(25, 135, 84, 0.2); border: 1px solid rgba(25, 135, 84, 0.4);">
-                                    ✅ Installer opened! Please check your taskbar.
-                                </div>
-                            }
-                            
-                            @if (IsDownloadingUpdate)
-                            {
-                                <div class="p-2 text-info fw-bold">
-                                    <span class="spinner-border spinner-border-sm me-2"></span> Downloading Update...
-                                    @if(IsStoreUpdate && UpdateProgress > 0)
+        <div class="modal fade show d-block update-mandatory-backdrop" tabindex="-1" role="dialog" aria-modal="true" aria-labelledby="mandatoryUpdateTitle">
+            <div class="modal-dialog modal-dialog-centered update-mandatory-dialog">
+                <div class="modal-content update-mandatory-card">
+                    <div class="update-mandatory-accent"></div>
+                    <div class="update-mandatory-body">
+                        <div class="update-mandatory-icon">
+                            <i class="bi bi-cloud-arrow-down-fill"></i>
+                        </div>
+                        <div class="update-mandatory-pill">
+                            <span>ExploreDB v@(AppEnvironmentService.VersionString)</span>
+                            <span aria-hidden="true">&bull;</span>
+                            <span>@(_updateState.IsStoreUpdate ? "Microsoft Store" : "Required Update")</span>
+                        </div>
+                        <h3 id="mandatoryUpdateTitle" class="update-mandatory-title">Update Required</h3>
+                        <p class="update-mandatory-subtitle">
+                            A newer version of ExploreDB is available. Install the update to continue working safely with the latest improvements.
+                        </p>
+
+                        @if (_updateState.DownloadFailed)
+                        {
+                            <div class="update-status-callout is-danger">
+                                <i class="bi bi-exclamation-triangle-fill flex-shrink-0 mt-1"></i>
+                                <div>
+                                    @if (_updateState.IsStoreUpdate)
                                     {
-                                        <span>(@(Math.Round(UpdateProgress))%)</span>
-                                        <div class="progress mt-3 bg-dark shadow-sm" style="height: 10px; border-radius: 5px;">
-                                            <div class="progress-bar progress-bar-striped progress-bar-animated bg-info" role="progressbar" style="width: @(UpdateProgress.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture))%;" aria-valuenow="@(UpdateProgress)" aria-valuemin="0" aria-valuemax="100"></div>
-                                        </div>
+                                        <span>Microsoft Store update was cancelled or couldn't complete. Please try again.</span>
+                                    }
+                                    else
+                                    {
+                                        <span>Automatic download failed.</span>
+                                        <a href="#" @onclick="FallbackUpdate" @onclick:preventDefault class="fw-semibold text-decoration-underline ms-1" style="color: inherit;">Download via browser instead.</a>
                                     }
                                 </div>
-                            }
-                            else if (StoreUpdateReadyToRestart)
-                            {
-                                <div class="mb-3 text-success fw-bold p-3 rounded" style="background: rgba(25, 135, 84, 0.2); border: 1px solid rgba(25, 135, 84, 0.4);">
-                                    ✅ Update Downloaded! The app will restart momentarily...
+                            </div>
+                        }
+
+                        @if (_updateState.InstallerLaunched)
+                        {
+                            <div class="update-status-callout is-success mb-0">
+                                <i class="bi bi-check-circle-fill flex-shrink-0 mt-1"></i>
+                                <div>Installer opened. Please check your taskbar to complete the update.</div>
+                            </div>
+                        }
+                        else if (_updateState.StoreUpdateReadyToRestart)
+                        {
+                            <div class="update-status-callout is-success mb-0">
+                                <i class="bi bi-check-circle-fill flex-shrink-0 mt-1"></i>
+                                <div>Update installed. ExploreDB will restart momentarily...</div>
+                            </div>
+                        }
+                        else if (_updateState.IsDownloading)
+                        {
+                            <div class="update-progress-panel">
+                                <div class="d-flex align-items-center justify-content-between mb-2">
+                                    <span class="d-inline-flex align-items-center gap-2 fw-semibold" style="font-size: 0.85rem;">
+                                        <span class="spinner-border spinner-border-sm text-info" role="status"></span>
+                                        <span>Downloading update...</span>
+                                    </span>
+                                    @if (_updateState.IsStoreUpdate && _updateState.DownloadProgress > 0)
+                                    {
+                                        <span class="update-banner-percent">@(Math.Round(_updateState.DownloadProgress))%</span>
+                                    }
                                 </div>
-                            }
-                            else if (!InstallerLaunched)
-                            {
-                                <button class="btn btn-primary btn-lg w-100 fw-bold shadow" @onclick="DownloadAndUpdate">
-                                    Update Now
-                                </button>
-                            }
-                        </div>
+                                <div class="update-progress-track" role="progressbar" aria-valuenow="@(_updateState.DownloadProgress)" aria-valuemin="0" aria-valuemax="100">
+                                    @if (_updateState.IsStoreUpdate && _updateState.DownloadProgress > 0)
+                                    {
+                                        <div class="update-progress-fill" style="width: @(_updateState.DownloadProgress.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture))%;"></div>
+                                    }
+                                    else
+                                    {
+                                        <div class="update-progress-fill is-indeterminate"></div>
+                                    }
+                                </div>
+                            </div>
+                        }
+                        else
+                        {
+                            <button type="button" class="btn btn-primary w-100 update-cta-btn d-inline-flex align-items-center justify-content-center gap-2" @onclick="DownloadAndUpdate">
+                                <i class="bi bi-arrow-down-circle"></i>
+                                <span>@(_updateState.DownloadFailed ? "Try Again" : "Update Now")</span>
+                            </button>
+                        }
                     </div>
                 </div>
             </div>
-        }
-        else if (!UpdateDismissed)
-        {
-            <div class="alert fade show m-3 d-flex align-items-center justify-content-between shadow-sm" style="background-color: #0f253f; border: 1px solid #1a3c63; color: white; position: relative; z-index: 3000;" role="alert">
-                <div>
-                    @if (InstallerLaunched)
+        </div>
+    }
+    else if (_updateState.IsNonBlockingBannerVisible)
+    {
+        <div class="update-top-banner" role="status" aria-live="polite">
+            <div class="update-top-banner-lead">
+                <span class="update-top-banner-icon @(_updateState.StoreUpdateReadyToRestart || _updateState.InstallerLaunched ? "is-success" : _updateState.DownloadFailed ? "is-error" : "")">
+                    @if (_updateState.StoreUpdateReadyToRestart || _updateState.InstallerLaunched)
                     {
-                        <strong class="text-success">✅ Installer opened! Please check your taskbar.</strong>
+                        <i class="bi bi-check-lg"></i>
+                    }
+                    else if (_updateState.DownloadFailed)
+                    {
+                        <i class="bi bi-exclamation-triangle-fill"></i>
                     }
                     else
                     {
-                        <strong>✨ A new version of ExploreDB is available!</strong> 
-                        @if (DownloadFailed)
+                        <i class="bi bi-arrow-up-circle-fill"></i>
+                    }
+                </span>
+                <div class="update-top-banner-message">
+                    @if (_updateState.StoreUpdateReadyToRestart)
+                    {
+                        <span class="fw-semibold">Update downloaded.</span>
+                        <span class="update-top-banner-sub">ExploreDB will restart momentarily to finish applying it.</span>
+                    }
+                    else if (_updateState.InstallerLaunched)
+                    {
+                        <span class="fw-semibold">Installer opened.</span>
+                        <span class="update-top-banner-sub">Check your taskbar to finish updating ExploreDB.</span>
+                    }
+                    else if (_updateState.IsDownloading)
+                    {
+                        <span class="fw-semibold">Updating ExploreDB...</span>
+                        <span class="update-top-banner-sub">Downloading in the background from @(_updateState.IsStoreUpdate ? "Microsoft Store" : "release server").</span>
+                    }
+                    else if (_updateState.DownloadFailed)
+                    {
+                        <span class="fw-semibold">Update couldn't start.</span>
+                        @if (!_updateState.IsStoreUpdate)
                         {
-                            <span class="ms-2 text-danger">Automatic download failed. <a href="#" @onclick="FallbackUpdate" @onclick:preventDefault class="fw-bold text-decoration-underline text-danger">Click here to download via Browser instead.</a></span>
+                            <a href="#" @onclick="FallbackUpdate" @onclick:preventDefault class="fw-semibold text-decoration-underline text-danger">Download via browser instead</a>
+                        }
+                        else
+                        {
+                            <span class="update-top-banner-sub">You can retry or update later from Microsoft Store.</span>
                         }
                     }
-                </div>
-                <div>
-                    @if (IsDownloadingUpdate)
+                    else
                     {
-                        <span class="me-3 text-info fw-bold">
-                            <span class="spinner-border spinner-border-sm me-1"></span> Downloading...
-                            @if(IsStoreUpdate && UpdateProgress > 0)
-                            {
-                                <span>(@(Math.Round(UpdateProgress))%)</span>
-                            }
-                        </span>
+                        <span class="fw-semibold">A new version of ExploreDB is available</span>
+                        <span class="update-top-banner-sub">Install anytime — your current session stays open.</span>
                     }
-                    else if (StoreUpdateReadyToRestart)
-                    {
-                        <span class="me-3 text-success fw-bold">Restarting...</span>
-                    }
-                    else if (!InstallerLaunched)
-                    {
-                        <button type="button" class="btn btn-primary btn-sm me-3" @onclick="DownloadAndUpdate">
-                            Update Now
-                        </button>
-                    }
-                    <button type="button" class="btn-close" @onclick="() => UpdateDismissed = true" style="filter: invert(1); top: 0; padding: 0.75rem; position: relative; right: 0;"></button>
                 </div>
             </div>
-        }
+
+            <div class="update-top-banner-actions">
+                @if (_updateState.IsDownloading)
+                {
+                    <div class="update-banner-progress-wrap">
+                        <div class="update-banner-progress" role="progressbar" aria-valuenow="@(_updateState.DownloadProgress)" aria-valuemin="0" aria-valuemax="100">
+                            @if (_updateState.IsStoreUpdate && _updateState.DownloadProgress > 0)
+                            {
+                                <div class="update-banner-progress-bar" style="width: @(_updateState.DownloadProgress.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture))%;"></div>
+                            }
+                            else
+                            {
+                                <div class="update-banner-progress-bar is-indeterminate"></div>
+                            }
+                        </div>
+                        @if (_updateState.IsStoreUpdate && _updateState.DownloadProgress > 0)
+                        {
+                            <span class="update-banner-percent">@(Math.Round(_updateState.DownloadProgress))%</span>
+                        }
+                    </div>
+                    <button type="button" class="update-banner-close" @onclick="DismissUpdateBanner" title="Hide notification (reminds again in 1 hour)" aria-label="Hide update notification">
+                        <i class="bi bi-x-lg"></i>
+                    </button>
+                }
+                else if (_updateState.StoreUpdateReadyToRestart)
+                {
+                    <span class="badge text-bg-success fw-semibold">Restarting...</span>
+                }
+                else if (_updateState.InstallerLaunched)
+                {
+                    <button type="button" class="update-banner-close" @onclick="DismissUpdateBanner" title="Dismiss" aria-label="Dismiss update notification">
+                        <i class="bi bi-x-lg"></i>
+                    </button>
+                }
+                else
+                {
+                    <button type="button" class="btn btn-primary btn-sm update-banner-cta" @onclick="DownloadAndUpdate">
+                        <i class="bi bi-download"></i>
+                        <span>@(_updateState.DownloadFailed ? "Retry" : "Update Now")</span>
+                    </button>
+                    <button type="button" class="update-banner-later" @onclick="DismissUpdateBanner" title="Remind again in 1 hour" aria-label="Remind me later">
+                        Later
+                    </button>
+                }
+            </div>
+        </div>
     }
 
     @if (ShowExitConfirmation)
@@ -166,7 +257,7 @@
                 catch { }
             }
         }
-        <main class="app-shell-main d-flex flex-column" style="height: 100vh; @(isQueryRunner ? "overflow: hidden;" : "overflow-y: auto;")">
+        <main class="app-shell-main d-flex flex-column" style="height: 100%; min-height: 0; @(isQueryRunner ? "overflow: hidden;" : "overflow-y: auto;")">
             <div class="border-bottom border-secondary p-2 d-flex align-items-center sticky-top flex-shrink-0" style="background-color: var(--app-header-bg); border-color: var(--app-border) !important; backdrop-filter: blur(5px); z-index: 1020;">
                 <button class="btn btn-sm toolbar-icon-btn me-2" 
                         style="width: 28px; height: 28px; min-width: 28px; min-height: 28px; max-width: 28px; max-height: 28px; border-radius: 6px;" 
@@ -841,15 +932,10 @@
             })
             .OrderByDescending(c => c.LastUsed);
 
-    private ExploreDB.Services.UpdateInfo? UpdateInfo;
-    private bool UpdateDismissed = false;
-    private bool IsDownloadingUpdate = false;
-    private bool DownloadFailed = false;
-    private bool InstallerLaunched = false;
-    private bool IsStoreUpdate = false;
-    private double UpdateProgress = 0;
-    private bool StoreUpdateReadyToRestart = false;
+    private readonly ExploreDB.Services.AppUpdateState _updateState = new();
     private System.Threading.PeriodicTimer? _updateTimer;
+    private CancellationTokenSource? _updatePollCts;
+    private int _isCheckingForUpdates;
     private bool ShowExitConfirmation = false;
 
     protected override async Task OnInitializedAsync()
@@ -879,26 +965,29 @@
 
         if (!Config.GetValue<bool>("DisableAutoUpdates", false))
         {
-            // Check for updates silently in the background
+            // Startup check: Store updates found at launch are mandatory; subsequent hourly polls remain non-blocking.
+            try
+            {
 #if WINDOWS
-            IsStoreUpdate = await StoreUpdateService.CheckForUpdateAsync();
-            if (IsStoreUpdate)
-            {
-                UpdateInfo = new ExploreDB.Services.UpdateInfo("STORE_UPDATE", true); // Store updates are forced
-            }
-            else
-            {
-                UpdateInfo = await UpdateService.CheckForUpdateAsync();
-            }
+                if (await StoreUpdateService.CheckForUpdateAsync())
+                {
+                    _updateState.ApplyStartupStoreUpdate();
+                }
+                else
+                {
+                    _updateState.ApplyStartupExternalUpdate(await UpdateService.CheckForUpdateAsync());
+                }
 #else
-            UpdateInfo = await UpdateService.CheckForUpdateAsync();
+                _updateState.ApplyStartupExternalUpdate(await UpdateService.CheckForUpdateAsync());
 #endif
-            
-            if (UpdateInfo != null)
-            {
-                _updateTimer = new System.Threading.PeriodicTimer(TimeSpan.FromHours(1));
-                _ = PollForUpdatesAsync();
             }
+            catch
+            {
+            }
+
+            _updatePollCts = new CancellationTokenSource();
+            _updateTimer = new System.Threading.PeriodicTimer(TimeSpan.FromHours(1));
+            _ = PollForUpdatesAsync(_updateTimer, _updatePollCts.Token);
         }
     }
 
@@ -966,6 +1055,8 @@
         ConnectionService.OnConnectionChanged -= OnConnectionChangedHandler;
         SchemaService.OnError -= HandleSchemaError;
         Nav.LocationChanged -= OnLocationChanged;
+        _updatePollCts?.Cancel();
+        _updatePollCts?.Dispose();
         _updateTimer?.Dispose();
         _connectCts?.Cancel();
         _connectCts?.Dispose();
@@ -980,75 +1071,115 @@
         });
     }
 
-    private async Task PollForUpdatesAsync()
+    private void DismissUpdateBanner()
     {
-        while (await _updateTimer.WaitForNextTickAsync())
+        if (_updateState.DismissBanner())
         {
-            try 
+            StateHasChanged();
+        }
+    }
+
+    private async Task PollForUpdatesAsync(System.Threading.PeriodicTimer timer, CancellationToken ct)
+    {
+        try
+        {
+            while (await timer.WaitForNextTickAsync(ct))
             {
-#if WINDOWS
-                var hasStoreUpdate = await StoreUpdateService.CheckForUpdateAsync();
-                if (hasStoreUpdate)
+                if (!_updateState.ShouldPollOnTimer)
                 {
-                    IsStoreUpdate = true;
-                    UpdateInfo = new ExploreDB.Services.UpdateInfo("STORE_UPDATE", true);
-                    await InvokeAsync(StateHasChanged);
                     continue;
                 }
-#endif
-                var newInfo = await UpdateService.CheckForUpdateAsync();
-                if (newInfo != null)
+
+                if (Interlocked.CompareExchange(ref _isCheckingForUpdates, 1, 0) != 0)
                 {
-                    UpdateInfo = newInfo;
-                    await InvokeAsync(StateHasChanged);
+                    continue;
+                }
+
+                try
+                {
+                    bool stateChanged = false;
+#if WINDOWS
+                    if (await StoreUpdateService.CheckForUpdateAsync())
+                    {
+                        stateChanged = _updateState.ApplyPolledStoreUpdate();
+                    }
+                    else
+                    {
+                        var newInfo = await UpdateService.CheckForUpdateAsync();
+                        stateChanged = _updateState.ApplyPolledExternalUpdate(newInfo);
+                    }
+#else
+                    var newInfo = await UpdateService.CheckForUpdateAsync();
+                    stateChanged = _updateState.ApplyPolledExternalUpdate(newInfo);
+#endif
+                    if (stateChanged && !ct.IsCancellationRequested)
+                    {
+                        await InvokeAsync(StateHasChanged);
+                    }
+                }
+                catch
+                {
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _isCheckingForUpdates, 0);
                 }
             }
-            catch { }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
         }
     }
 
     private async Task DownloadAndUpdate()
     {
-        if (UpdateInfo == null) return;
-        
-        IsDownloadingUpdate = true;
-        DownloadFailed = false;
-        UpdateProgress = 0;
+        if (!_updateState.TryBeginDownload())
+        {
+            return;
+        }
+
         StateHasChanged();
 
-        if (IsStoreUpdate)
+        bool success = false;
+        bool isStoreUpdate = _updateState.IsStoreUpdate;
+
+        try
         {
-            var success = await StoreUpdateService.DownloadAndInstallUpdateAsync(percent => 
+            if (isStoreUpdate)
             {
-                UpdateProgress = percent;
-                InvokeAsync(StateHasChanged);
-            });
-            if (!success)
-            {
-                DownloadFailed = true;
+                double lastReportedPercent = -1;
+                success = await StoreUpdateService.DownloadAndInstallUpdateAsync(percent =>
+                {
+                    _updateState.ReportProgress(percent);
+                    double rounded = Math.Round(_updateState.DownloadProgress);
+                    if (rounded != lastReportedPercent)
+                    {
+                        lastReportedPercent = rounded;
+                        _ = InvokeAsync(StateHasChanged);
+                    }
+                });
             }
             else
             {
-                // Store app restarts itself automatically if successful, but might take a few seconds
-                StoreUpdateReadyToRestart = true;
+                var downloadUrl = _updateState.CurrentUpdate?.DownloadUrl;
+                if (!string.IsNullOrEmpty(downloadUrl))
+                {
+                    success = await UpdateService.DownloadAndExecuteUpdateAsync(downloadUrl);
+                }
             }
         }
-        else
+        catch
         {
-            if (string.IsNullOrEmpty(UpdateInfo.DownloadUrl)) return;
-            var success = await UpdateService.DownloadAndExecuteUpdateAsync(UpdateInfo.DownloadUrl);
-            if (!success)
-            {
-                DownloadFailed = true;
-            }
-            else
-            {
-                InstallerLaunched = true;
-            }
+            success = false;
         }
-        
-        IsDownloadingUpdate = false;
-        StateHasChanged();
+        finally
+        {
+            _updateState.CompleteDownload(success, isStoreUpdate);
+            await InvokeAsync(StateHasChanged);
+        }
     }
 
     private async Task FallbackUpdate()
