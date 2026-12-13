@@ -9,6 +9,8 @@ namespace ExploreDB.Services;
 /// </summary>
 public static class SchemaObjectSearchHelper
 {
+    private static readonly char[] QualifiedOrBracketChars = ['.', '[', ']'];
+
     public static bool Matches(
         string? objectName,
         string? schemaName,
@@ -20,63 +22,91 @@ public static class SchemaObjectSearchHelper
         if (string.IsNullOrWhiteSpace(searchTerm))
             return true;
 
-        string term = searchTerm.Trim();
+        return MatchesTrimmed(objectName, schemaName, searchTerm.Trim(), caseSensitive, matchWholeWord, exactMatch);
+    }
+
+    public static bool MatchesTrimmed(
+        string? objectName,
+        string? schemaName,
+        string trimmedTerm,
+        bool caseSensitive,
+        bool matchWholeWord,
+        bool exactMatch)
+    {
+        if (string.IsNullOrEmpty(trimmedTerm))
+            return true;
+
         string name = objectName ?? string.Empty;
         string schema = schemaName ?? string.Empty;
+        bool hasSchema = !string.IsNullOrEmpty(schema);
         StringComparison cmp = caseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
 
-        string bracketName = $"[{name}]";
-        bool hasSchema = !string.IsNullOrEmpty(schema);
-        string plainFull = hasSchema ? $"{schema}.{name}" : name;
-        string bracketFull = hasSchema ? $"[{schema}].[{name}]" : bracketName;
-        string mixedFull1 = hasSchema ? $"{schema}.[{name}]" : bracketName;
-        string mixedFull2 = hasSchema ? $"[{schema}].{name}" : name;
+        // Fast zero-allocation path when search query has no schema separators or brackets
+        if (trimmedTerm.IndexOfAny(QualifiedOrBracketChars) < 0)
+        {
+            if (exactMatch)
+            {
+                return string.Equals(name, trimmedTerm, cmp) ||
+                       (hasSchema && string.Equals(schema, trimmedTerm, cmp));
+            }
+
+            if (matchWholeWord)
+            {
+                return ContainsWholeWordCandidate(name, trimmedTerm, cmp) ||
+                       (hasSchema && ContainsWholeWordCandidate(schema, trimmedTerm, cmp));
+            }
+
+            return name.Contains(trimmedTerm, cmp) ||
+                   (hasSchema && schema.Contains(trimmedTerm, cmp));
+        }
 
         if (exactMatch)
         {
-            if (string.Equals(name, term, cmp) || string.Equals(bracketName, term, cmp))
+            if (string.Equals(name, trimmedTerm, cmp) ||
+                string.Equals($"[{name}]", trimmedTerm, cmp))
                 return true;
 
             if (!hasSchema)
                 return false;
 
-            return string.Equals(schema, term, cmp) ||
-                   string.Equals($"[{schema}]", term, cmp) ||
-                   string.Equals(plainFull, term, cmp) ||
-                   string.Equals(bracketFull, term, cmp) ||
-                   string.Equals(mixedFull1, term, cmp) ||
-                   string.Equals(mixedFull2, term, cmp);
+            return string.Equals(schema, trimmedTerm, cmp) ||
+                   string.Equals($"[{schema}]", trimmedTerm, cmp) ||
+                   string.Equals($"{schema}.{name}", trimmedTerm, cmp) ||
+                   string.Equals($"[{schema}].[{name}]", trimmedTerm, cmp) ||
+                   string.Equals($"{schema}.[{name}]", trimmedTerm, cmp) ||
+                   string.Equals($"[{schema}].{name}", trimmedTerm, cmp);
         }
 
         if (matchWholeWord)
         {
-            if (ContainsWholeWordCandidate(name, term, cmp) ||
-                ContainsWholeWordCandidate(bracketName, term, cmp))
+            if (ContainsWholeWordCandidate(name, trimmedTerm, cmp) ||
+                ContainsWholeWordCandidate($"[{name}]", trimmedTerm, cmp))
                 return true;
 
             if (!hasSchema)
                 return false;
 
-            return ContainsWholeWordCandidate(schema, term, cmp) ||
-                   ContainsWholeWordCandidate($"[{schema}]", term, cmp) ||
-                   ContainsWholeWordCandidate(plainFull, term, cmp) ||
-                   ContainsWholeWordCandidate(bracketFull, term, cmp) ||
-                   ContainsWholeWordCandidate(mixedFull1, term, cmp) ||
-                   ContainsWholeWordCandidate(mixedFull2, term, cmp);
+            return ContainsWholeWordCandidate(schema, trimmedTerm, cmp) ||
+                   ContainsWholeWordCandidate($"[{schema}]", trimmedTerm, cmp) ||
+                   ContainsWholeWordCandidate($"{schema}.{name}", trimmedTerm, cmp) ||
+                   ContainsWholeWordCandidate($"[{schema}].[{name}]", trimmedTerm, cmp) ||
+                   ContainsWholeWordCandidate($"{schema}.[{name}]", trimmedTerm, cmp) ||
+                   ContainsWholeWordCandidate($"[{schema}].{name}", trimmedTerm, cmp);
         }
 
-        if (name.Contains(term, cmp) || bracketName.Contains(term, cmp))
+        if (name.Contains(trimmedTerm, cmp) ||
+            $"[{name}]".Contains(trimmedTerm, cmp))
             return true;
 
         if (!hasSchema)
             return false;
 
-        return schema.Contains(term, cmp) ||
-               $"[{schema}]".Contains(term, cmp) ||
-               plainFull.Contains(term, cmp) ||
-               bracketFull.Contains(term, cmp) ||
-               mixedFull1.Contains(term, cmp) ||
-               mixedFull2.Contains(term, cmp);
+        return schema.Contains(trimmedTerm, cmp) ||
+               $"[{schema}]".Contains(trimmedTerm, cmp) ||
+               $"{schema}.{name}".Contains(trimmedTerm, cmp) ||
+               $"[{schema}].[{name}]".Contains(trimmedTerm, cmp) ||
+               $"{schema}.[{name}]".Contains(trimmedTerm, cmp) ||
+               $"[{schema}].{name}".Contains(trimmedTerm, cmp);
     }
 
     private static bool IsBoundaryChar(char ch)

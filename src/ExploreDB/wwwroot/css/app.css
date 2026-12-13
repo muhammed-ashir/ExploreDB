@@ -337,8 +337,12 @@ code:not(.editor-syntax-preview code) {
     background-color: var(--app-sidebar-hover);
 }
 
+.glass-card.node-card {
+    backdrop-filter: none;
+}
+
 .node-card {
-    transition: all 0.3s ease;
+    transition: transform 0.2s ease, box-shadow 0.2s ease;
     border: 1px solid var(--app-border) !important;
 }
 

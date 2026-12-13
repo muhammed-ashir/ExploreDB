@@ -43,7 +43,7 @@ else
                 <label class="text-muted small mb-0">per page</label>
             </div>
             <div class="text-muted small">
-                Showing @PagedTables.Count() of @FilteredTables.Count() tables
+                Showing @PagedTables.Count of @FilteredTables.Count tables
             </div>
         </div>
     </div>
@@ -54,6 +54,7 @@ else
                 <input type="text" 
                        class="form-control shadow-none @(!string.IsNullOrEmpty(SearchTerm) ? "border-end-0" : "")" style="min-width: 200px; background-color: var(--app-input-bg); color: var(--app-input-text); border-color: var(--app-input-border);" 
                        placeholder="Search tables..." 
+                       spellcheck="false"
                        @bind="SearchTerm" 
                        @bind:event="oninput" />
                 @if (!string.IsNullOrEmpty(SearchTerm))
@@ -85,7 +86,7 @@ else
                 </div>
             </div>
         }
-        else if (!FilteredTables.Any())
+        else if (FilteredTables.Count == 0)
         {
             <div class="col-12">
                 <div class="d-flex justify-content-center align-items-center bg-transparent rounded overflow-hidden position-relative" style="padding: 3rem 1rem; width: 100%; border: 1px solid var(--app-border);">
@@ -97,7 +98,7 @@ else
         {
             @foreach (var table in PagedTables)
             {
-                <div class="col-12 col-xl-6 mb-3">
+                <div @key="table" class="col-12 col-xl-6 mb-3">
                     <a href="table/@Uri.EscapeDataString(table.FullName)" class="text-decoration-none"
                        data-bs-tooltip="true" data-bs-html="true" data-bs-title="<b>Type:</b> Table<br/><b>Name:</b> @table.Name<br/><b>Schema:</b> @table.Schema.ToLower()" data-bs-placement="bottom">
                         <div class="card glass-card node-card h-100 py-3 px-4 d-flex flex-row align-items-center justify-content-between transition-transform hover-scale">
@@ -115,7 +116,8 @@ else
                 </div>
             }
 
-            @if (TotalPages > 1)
+            var totalPages = TotalPages;
+            @if (totalPages > 1)
             {
                 <div class="col-12 mt-4 d-flex justify-content-center">
                     <nav>
@@ -123,10 +125,10 @@ else
                             <li class="page-item @(CurrentPage == 1 ? "disabled" : "")">
                                 <button class="page-link" style="background-color: var(--app-surface); color: var(--app-text); border-color: var(--app-border);" @onclick="() => SetPage(CurrentPage - 1)">Previous</button>
                             </li>
-                            @for (int i = 1; i <= TotalPages; i++)
+                            @for (int i = 1; i <= totalPages; i++)
                             {
                                 var pageNum = i;
-                                if (TotalPages > 10 && (pageNum > 2 && pageNum < TotalPages - 1 && Math.Abs(pageNum - CurrentPage) > 2))
+                                if (totalPages > 10 && (pageNum > 2 && pageNum < totalPages - 1 && Math.Abs(pageNum - CurrentPage) > 2))
                                 {
                                     if (pageNum == CurrentPage - 3 || pageNum == CurrentPage + 3)
                                     {
@@ -138,7 +140,7 @@ else
                                     <button class="page-link @(pageNum == CurrentPage ? "bg-primary border-primary text-white" : "")" style="@(pageNum == CurrentPage ? "" : "background-color: var(--app-surface); color: var(--app-text); border-color: var(--app-border);")" @onclick="() => SetPage(pageNum)">@pageNum</button>
                                 </li>
                             }
-                            <li class="page-item @(CurrentPage == TotalPages ? "disabled" : "")">
+                            <li class="page-item @(CurrentPage == totalPages ? "disabled" : "")">
                                 <button class="page-link" style="background-color: var(--app-surface); color: var(--app-text); border-color: var(--app-border);" @onclick="() => SetPage(CurrentPage + 1)">Next</button>
                             </li>
                         </ul>
@@ -175,20 +177,18 @@ else
         CurrentPage = 1;
     }
 
-    private int TotalPages => (int)Math.Ceiling(FilteredTables.Count() / (double)_pageSize);
-    private IEnumerable<TableInfo> PagedTables => FilteredTables.Skip((CurrentPage - 1) * _pageSize).Take(_pageSize);
+    private readonly ExplorerFilterCache<TableInfo> _filterCache = new();
+    private int TotalPages => ExplorerFilterCache<TableInfo>.GetTotalPages(FilteredTables.Count, _pageSize);
+    private IReadOnlyList<TableInfo> PagedTables => ExplorerFilterCache<TableInfo>.GetPage(FilteredTables, CurrentPage, _pageSize);
 
-    private IEnumerable<TableInfo> FilteredTables
-    {
-        get
-        {
-            if (string.IsNullOrWhiteSpace(SearchTerm))
-                return SchemaService.Tables;
-
-            return SchemaService.Tables.Where(t =>
-                SchemaObjectSearchHelper.Matches(t.Name, t.Schema, SearchTerm, CaseSensitive, MatchWholeWord, ExactMatch));
-        }
-    }
+    private IReadOnlyList<TableInfo> FilteredTables => _filterCache.GetFiltered(
+        SchemaService.Tables,
+        SearchTerm,
+        CaseSensitive,
+        MatchWholeWord,
+        ExactMatch,
+        0,
+        (t, term) => SchemaObjectSearchHelper.MatchesTrimmed(t.Name, t.Schema, term, CaseSensitive, MatchWholeWord, ExactMatch));
 
     protected override void OnInitialized()
     {
@@ -197,6 +197,7 @@ else
 
     private void Refresh()
     {
+        _filterCache.Invalidate();
         InvokeAsync(StateHasChanged);
     }
 

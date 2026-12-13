@@ -43,7 +43,7 @@ else
                 <label class="text-muted small mb-0">per page</label>
             </div>
             <div class="text-muted small">
-                Showing @PagedTriggers.Count() of @FilteredTriggers.Count() triggers
+                Showing @PagedTriggers.Count of @FilteredTriggers.Count triggers
             </div>
         </div>
     </div>
@@ -54,6 +54,7 @@ else
                 <input type="text"
                        class="form-control shadow-none @(!string.IsNullOrEmpty(SearchTerm) ? "border-end-0" : "")" style="min-width: 200px; background-color: var(--app-input-bg); color: var(--app-input-text); border-color: var(--app-input-border);"
                        placeholder="Search triggers or parent tables..."
+                       spellcheck="false"
                        @bind="SearchTerm"
                        @bind:event="oninput" />
                 @if (!string.IsNullOrEmpty(SearchTerm))
@@ -104,7 +105,7 @@ else
                 </div>
             </div>
         }
-        else if (!FilteredTriggers.Any())
+        else if (FilteredTriggers.Count == 0)
         {
             <div class="col-12">
                 <div class="d-flex justify-content-center align-items-center bg-transparent rounded overflow-hidden position-relative" style="padding: 3rem 1rem; width: 100%; border: 1px solid var(--app-border);">
@@ -122,7 +123,7 @@ else
                 var targetTooltip = tr.ParentClass == "DDL"
                     ? "Database (DDL)"
                     : $"{tr.ParentFullName} ({tr.ParentType})";
-                <div class="col-12 col-xl-6 mb-3">
+                <div @key="tr" class="col-12 col-xl-6 mb-3">
                     <a href="trigger/@Uri.EscapeDataString(tr.FullName)" class="text-decoration-none"
                        data-bs-tooltip="true" data-bs-html="true" data-bs-title="<b>Type:</b> @tr.TimingLabel Trigger (@tr.ParentClass)<br/><b>Target:</b> @targetTooltip<br/><b>Status:</b> @(tr.IsDisabled ? "Disabled" : "Enabled")" data-bs-placement="bottom">
                         <div class="card glass-card node-card h-100 py-3 px-4 d-flex flex-row align-items-center justify-content-between transition-transform hover-scale">
@@ -140,7 +141,8 @@ else
                 </div>
             }
 
-            @if (TotalPages > 1)
+            var totalPages = TotalPages;
+            @if (totalPages > 1)
             {
                 <div class="col-12 mt-4 d-flex justify-content-center">
                     <nav>
@@ -148,10 +150,10 @@ else
                             <li class="page-item @(CurrentPage == 1 ? "disabled" : "")">
                                 <button class="page-link" style="background-color: var(--app-surface); color: var(--app-text); border-color: var(--app-border);" @onclick="() => SetPage(CurrentPage - 1)">Previous</button>
                             </li>
-                            @for (int i = 1; i <= TotalPages; i++)
+                            @for (int i = 1; i <= totalPages; i++)
                             {
                                 var pageNum = i;
-                                if (TotalPages > 10 && (pageNum > 2 && pageNum < TotalPages - 1 && Math.Abs(pageNum - CurrentPage) > 2))
+                                if (totalPages > 10 && (pageNum > 2 && pageNum < totalPages - 1 && Math.Abs(pageNum - CurrentPage) > 2))
                                 {
                                     if (pageNum == CurrentPage - 3 || pageNum == CurrentPage + 3)
                                     {
@@ -163,7 +165,7 @@ else
                                     <button class="page-link @(pageNum == CurrentPage ? "bg-primary border-primary text-white" : "")" style="@(pageNum == CurrentPage ? "" : "background-color: var(--app-surface); color: var(--app-text); border-color: var(--app-border);")" @onclick="() => SetPage(pageNum)">@pageNum</button>
                                 </li>
                             }
-                            <li class="page-item @(CurrentPage == TotalPages ? "disabled" : "")">
+                            <li class="page-item @(CurrentPage == totalPages ? "disabled" : "")">
                                 <button class="page-link" style="background-color: var(--app-surface); color: var(--app-text); border-color: var(--app-border);" @onclick="() => SetPage(CurrentPage + 1)">Next</button>
                             </li>
                         </ul>
@@ -222,26 +224,22 @@ else
         CurrentPage = 1;
     }
 
-    private int TotalPages => (int)Math.Ceiling(FilteredTriggers.Count() / (double)_pageSize);
-    private IEnumerable<TriggerInfo> PagedTriggers => FilteredTriggers.Skip((CurrentPage - 1) * _pageSize).Take(_pageSize);
+    private readonly ExplorerFilterCache<TriggerInfo> _filterCache = new();
+    private int TotalPages => ExplorerFilterCache<TriggerInfo>.GetTotalPages(FilteredTriggers.Count, _pageSize);
+    private IReadOnlyList<TriggerInfo> PagedTriggers => ExplorerFilterCache<TriggerInfo>.GetPage(FilteredTriggers, CurrentPage, _pageSize);
 
-    private IEnumerable<TriggerInfo> FilteredTriggers
-    {
-        get
-        {
-            var baseList = SchemaService.Triggers.Where(tr =>
-                ((ShowDml && tr.ParentClass == "DML") || (ShowDdl && tr.ParentClass == "DDL")) &&
-                (!OnlyDisabled || tr.IsDisabled));
-
-            if (string.IsNullOrWhiteSpace(SearchTerm))
-                return baseList;
-
-            return baseList.Where(tr =>
-                SchemaObjectSearchHelper.Matches(tr.Name, tr.Schema, SearchTerm, CaseSensitive, MatchWholeWord, ExactMatch) ||
-                (!string.IsNullOrEmpty(tr.ParentName) &&
-                 SchemaObjectSearchHelper.Matches(tr.ParentName, tr.ParentSchema, SearchTerm, CaseSensitive, MatchWholeWord, ExactMatch)));
-        }
-    }
+    private IReadOnlyList<TriggerInfo> FilteredTriggers => _filterCache.GetFiltered(
+        SchemaService.Triggers,
+        SearchTerm,
+        CaseSensitive,
+        MatchWholeWord,
+        ExactMatch,
+        (ShowDml ? 1 : 0) | (ShowDdl ? 2 : 0) | (OnlyDisabled ? 4 : 0),
+        (tr, term) => SchemaObjectSearchHelper.MatchesTrimmed(tr.Name, tr.Schema, term, CaseSensitive, MatchWholeWord, ExactMatch) ||
+                      (!string.IsNullOrEmpty(tr.ParentName) &&
+                       SchemaObjectSearchHelper.MatchesTrimmed(tr.ParentName, tr.ParentSchema, term, CaseSensitive, MatchWholeWord, ExactMatch)),
+        tr => ((ShowDml && tr.ParentClass == "DML") || (ShowDdl && tr.ParentClass == "DDL")) &&
+              (!OnlyDisabled || tr.IsDisabled));
 
     protected override void OnInitialized()
     {
@@ -250,6 +248,7 @@ else
 
     private void Refresh()
     {
+        _filterCache.Invalidate();
         InvokeAsync(StateHasChanged);
     }
 
