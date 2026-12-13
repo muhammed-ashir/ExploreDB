@@ -293,7 +293,7 @@
                                 </button>
                                 @if (ConnectionService.ActiveSessionConnections.Count > 1)
                                 {
-                                    <button class="btn btn-sm btn-outline-danger text-nowrap d-flex align-items-center gap-1" @onclick="DisconnectAllServers" title="Disconnect all active server sessions">
+                                    <button class="btn btn-sm btn-outline-danger text-nowrap d-flex align-items-center gap-1" @onclick="PromptDisconnectAll" title="Disconnect all active server sessions">
                                         <i class="bi bi-power"></i> Disconnect All (@ConnectionService.ActiveSessionConnections.Count)
                                     </button>
                                 }
@@ -671,8 +671,8 @@
 
     @if (ShowDisconnectPrompt)
     {
-        bool isDisconnectingActive = string.IsNullOrEmpty(TargetDisconnectConnString) || 
-            string.Equals(ConnectionService.GetConnectionIdentityKey(TargetDisconnectConnString), ConnectionService.GetConnectionIdentityKey(ConnectionService.ConnectionString), StringComparison.OrdinalIgnoreCase);
+        bool isDisconnectingActive = !IsDisconnectingAll && (string.IsNullOrEmpty(TargetDisconnectConnString) || 
+            string.Equals(ConnectionService.GetConnectionIdentityKey(TargetDisconnectConnString), ConnectionService.GetConnectionIdentityKey(ConnectionService.ConnectionString), StringComparison.OrdinalIgnoreCase));
 
         <div class="modal fade show d-block" style="background: rgba(0,0,0,0.7); backdrop-filter: blur(4px); z-index: 1070;">
             <div class="modal-dialog modal-dialog-centered" style="max-width: 440px; width: 92%;">
@@ -680,18 +680,27 @@
                     <div class="mb-3 text-danger">
                         <i class="bi bi-power" style="font-size: 3rem;"></i>
                     </div>
-                    <h5 class="fw-bold mb-2">Disconnect Server?</h5>
-                    <p class="small text-muted mb-2">Are you sure you want to disconnect from</p>
-                    <div class="px-3 py-2 mb-3 rounded border text-break font-monospace small" style="background-color: var(--app-input-bg); border-color: var(--app-border) !important; color: var(--app-text); word-break: break-all; overflow-wrap: anywhere; max-height: 85px; overflow-y: auto;">
-                        @(TargetDisconnectDisplayName ?? GetActiveServerDisplayName())
-                    </div>
-                    @if (isDisconnectingActive && GetOtherActiveServersCount() > 0)
+                    <h5 class="fw-bold mb-2">@(IsDisconnectingAll ? "Disconnect All Servers?" : "Disconnect Server?")</h5>
+                    @if (IsDisconnectingAll)
                     {
-                        <p class="text-info small mb-3">You will automatically switch to the next connected server.</p>
+                        <p class="small text-muted mb-3">
+                            Are you sure you want to disconnect from all <strong style="color: var(--app-text);">@ConnectionService.ActiveSessionConnections.Count</strong> connected server sessions?
+                        </p>
+                    }
+                    else
+                    {
+                        <p class="small text-muted mb-2">Are you sure you want to disconnect from</p>
+                        <div class="px-3 py-2 mb-3 rounded border text-break font-monospace small" style="background-color: var(--app-input-bg); border-color: var(--app-border) !important; color: var(--app-text); word-break: break-all; overflow-wrap: anywhere; max-height: 85px; overflow-y: auto;">
+                            @(TargetDisconnectDisplayName ?? GetActiveServerDisplayName())
+                        </div>
+                        @if (isDisconnectingActive && GetOtherActiveServersCount() > 0)
+                        {
+                            <p class="text-info small mb-3">You will automatically switch to the next connected server.</p>
+                        }
                     }
                     <div class="d-flex justify-content-center gap-3 mt-2">
                         <button class="btn btn-outline-secondary px-4 rounded-pill" @onclick="CancelDisconnect">Cancel</button>
-                        <button class="btn btn-danger px-4 rounded-pill fw-bold shadow text-white" @onclick="ConfirmDisconnect">Disconnect</button>
+                        <button class="btn btn-danger px-4 rounded-pill fw-bold shadow text-white" @onclick="ConfirmDisconnect">@(IsDisconnectingAll ? "Disconnect All" : "Disconnect")</button>
                     </div>
                 </div>
             </div>
@@ -1598,6 +1607,7 @@
 
     private string? TargetDisconnectConnString = null;
     private string? TargetDisconnectDisplayName = null;
+    private bool IsDisconnectingAll = false;
 
     private void PromptDisconnect()
     {
@@ -1606,14 +1616,24 @@
 
     private void PromptDisconnect(string? connString, string? displayName)
     {
+        IsDisconnectingAll = false;
         TargetDisconnectConnString = connString;
         TargetDisconnectDisplayName = displayName;
+        ShowDisconnectPrompt = true;
+    }
+
+    private void PromptDisconnectAll()
+    {
+        IsDisconnectingAll = true;
+        TargetDisconnectConnString = null;
+        TargetDisconnectDisplayName = null;
         ShowDisconnectPrompt = true;
     }
 
     private void CancelDisconnect()
     {
         ShowDisconnectPrompt = false;
+        IsDisconnectingAll = false;
         TargetDisconnectConnString = null;
         TargetDisconnectDisplayName = null;
     }
@@ -1628,10 +1648,21 @@
 
     private void ConfirmDisconnect()
     {
+        bool disconnectAll = IsDisconnectingAll;
+        string? targetConn = TargetDisconnectConnString;
         ShowDisconnectPrompt = false;
-        if (!string.IsNullOrEmpty(TargetDisconnectConnString))
+        IsDisconnectingAll = false;
+        TargetDisconnectConnString = null;
+        TargetDisconnectDisplayName = null;
+
+        if (disconnectAll)
         {
-            ConnectionService.DisconnectConnection(TargetDisconnectConnString);
+            ConnectionService.DisconnectAll();
+            IsConnected = false;
+        }
+        else if (!string.IsNullOrEmpty(targetConn))
+        {
+            ConnectionService.DisconnectConnection(targetConn);
             if (ConnectionService.ActiveSessionConnections.Count == 0)
             {
                 IsConnected = false;
@@ -1641,8 +1672,6 @@
         {
             Disconnect();
         }
-        TargetDisconnectConnString = null;
-        TargetDisconnectDisplayName = null;
         StateHasChanged();
     }
 
@@ -1660,13 +1689,6 @@
     private void DisconnectSpecificServer(ConnectionService.SavedConnection c)
     {
         PromptDisconnect(c.ConnectionString, !string.IsNullOrWhiteSpace(c.Name) ? $"{c.Name} ({c.Server})" : c.Server);
-    }
-
-    private void DisconnectAllServers()
-    {
-        ConnectionService.DisconnectAll();
-        IsConnected = false;
-        StateHasChanged();
     }
 
     private string GetActiveServerDisplayName()
