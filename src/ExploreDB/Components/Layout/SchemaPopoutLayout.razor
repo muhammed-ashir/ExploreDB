@@ -5,6 +5,7 @@
 @inject IJSRuntime JS
 
 <div class="h-100 d-flex flex-column p-3 pt-4" style="height: 100vh; overflow-y: auto; background-color: var(--app-bg); color: var(--app-text);">
+    <ClipboardBridge />
     <CascadingValue Value="true" Name="IsPopout">
         <CascadingValue Value="IsAtRoot" Name="IsPopoutRoot">
             @Body

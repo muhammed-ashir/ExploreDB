@@ -14,6 +14,7 @@ public class UserSettings
     public string LicenseKey { get; set; } = "";
     public string AppFontSize { get; set; } = "Default";
     public int EditorFontSize { get; set; } = 14;
+    public bool CopyWithSyntaxHighlighting { get; set; } = true;
     public string SlowQueryDefaultTimeWindow { get; set; } = "Last24Hours";
     public string SlowQueryDefaultMetric { get; set; } = "TotalCpu";
     public int SlowQueryTopCount { get; set; } = 10;
@@ -88,6 +89,13 @@ public class UserSettingsService
     public void UpdateEditorFontSize(int editorFontSize)
     {
         Settings.EditorFontSize = editorFontSize;
+        SaveSettings();
+        OnSettingsChanged?.Invoke();
+    }
+
+    public void UpdateCopyWithSyntaxHighlighting(bool copyWithSyntaxHighlighting)
+    {
+        Settings.CopyWithSyntaxHighlighting = copyWithSyntaxHighlighting;
         SaveSettings();
         OnSettingsChanged?.Invoke();
     }

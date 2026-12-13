@@ -13,6 +13,7 @@
 @inject Microsoft.Extensions.Configuration.IConfiguration Config
 @inject ThemeService ThemeService
 @inject WindowManagerService WindowManager
+@inject UserSettingsService UserSettingsService
 @implements IDisposable
 <div class="container-fluid">
     @if (IsLoading)
@@ -775,6 +776,7 @@
             OverviewRulerBorder = false,
             HideCursorInOverviewRuler = true,
             FixedOverflowWidgets = true,
+            CopyWithSyntaxHighlighting = UserSettingsService.Settings.CopyWithSyntaxHighlighting,
             Scrollbar = new EditorScrollbarOptions { UseShadows = false }
         };
     }

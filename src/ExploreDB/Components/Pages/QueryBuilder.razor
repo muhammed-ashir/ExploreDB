@@ -13,6 +13,7 @@
 @inject ConnectionService ConnectionService
 @inject VirtualRelationshipService VirtualRelationshipService
 @inject WindowManagerService WindowManager
+@inject UserSettingsService UserSettingsService
 @implements IDisposable
 
 <style>
@@ -3534,6 +3535,7 @@ else
             LineNumbers = "on",
             Minimap = new EditorMinimapOptions { Enabled = false },
             Scrollbar = new EditorScrollbarOptions { UseShadows = false },
+            CopyWithSyntaxHighlighting = UserSettingsService.Settings.CopyWithSyntaxHighlighting,
             WordWrap = "on"
         };
     }

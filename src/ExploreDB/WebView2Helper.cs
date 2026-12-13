@@ -18,14 +18,23 @@ public static class WebView2Helper
                 var coreWebView = args.WebView?.CoreWebView2;
                 if (coreWebView != null)
                 {
-                    coreWebView.PermissionRequested += (s, e) =>
+                    coreWebView.PermissionRequested += HandlePermissionRequested;
+                    coreWebView.FrameCreated += (s, e) =>
                     {
-                        if (e.PermissionKind == CoreWebView2PermissionKind.ClipboardRead)
+                        try
                         {
-                            e.State = CoreWebView2PermissionState.Allow;
-                            e.Handled = true;
+                            if (e.Frame != null)
+                            {
+                                e.Frame.PermissionRequested += HandlePermissionRequested;
+                            }
+                        }
+                        catch (Exception frameEx)
+                        {
+                            Log.Warning(frameEx, "Failed to attach Frame.PermissionRequested handler for {WindowName}", windowName);
                         }
                     };
+
+                    _ = PreGrantClipboardReadAsync(coreWebView, windowName);
 
                     coreWebView.ProcessFailed += (s, e) =>
                     {
@@ -58,6 +67,56 @@ public static class WebView2Helper
                 Log.Warning(ex, "Failed to attach ProcessFailed handler for {WindowName}", windowName);
             }
         };
+    }
+
+    private static void HandlePermissionRequested(object? sender, CoreWebView2PermissionRequestedEventArgs e)
+    {
+        if (e.PermissionKind == CoreWebView2PermissionKind.ClipboardRead)
+        {
+            e.State = CoreWebView2PermissionState.Allow;
+            e.SavesInProfile = true;
+            e.Handled = true;
+        }
+    }
+
+    private static async Task PreGrantClipboardReadAsync(CoreWebView2 coreWebView, string windowName)
+    {
+        try
+        {
+            var profile = coreWebView.Profile;
+            if (profile == null) return;
+
+            var origins = new[] { "https://0.0.0.0", "http://0.0.0.0" };
+            foreach (var origin in origins)
+            {
+                try
+                {
+                    await profile.SetPermissionStateAsync(
+                        CoreWebView2PermissionKind.ClipboardRead,
+                        origin,
+                        CoreWebView2PermissionState.Allow);
+                }
+                catch { }
+            }
+
+            if (Uri.TryCreate(coreWebView.Source, UriKind.Absolute, out var sourceUri) &&
+                (sourceUri.Scheme == Uri.UriSchemeHttps || sourceUri.Scheme == Uri.UriSchemeHttp))
+            {
+                var sourceOrigin = sourceUri.GetLeftPart(UriPartial.Authority);
+                if (!string.Equals(sourceOrigin, "https://0.0.0.0", StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(sourceOrigin, "http://0.0.0.0", StringComparison.OrdinalIgnoreCase))
+                {
+                    await profile.SetPermissionStateAsync(
+                        CoreWebView2PermissionKind.ClipboardRead,
+                        sourceOrigin,
+                        CoreWebView2PermissionState.Allow);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Warning(ex, "Failed to pre-grant ClipboardRead permission for {WindowName}", windowName);
+        }
     }
 
     public static async Task SafeDisposeAsync(BlazorWebView? blazorWebView, string windowName)

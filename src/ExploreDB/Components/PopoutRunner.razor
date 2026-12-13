@@ -857,6 +857,10 @@
     public Task<bool> SetClipboardTextAsync(string text)
         => WindowManager.TrySetClipboardTextAsync(text ?? string.Empty);
 
+    [JSInvokable]
+    public Task<string> GetClipboardTextAsync()
+        => WindowManager.TryGetClipboardTextAsync();
+
     private async void OnSchemaLoadedHandler()
     {
         try
@@ -911,6 +915,7 @@
             FormatOnPaste = true,
             AcceptSuggestionOnEnter = "on",
             WordBasedSuggestions = false,
+            CopyWithSyntaxHighlighting = UserSettingsService.Settings.CopyWithSyntaxHighlighting,
             Scrollbar = new EditorScrollbarOptions { UseShadows = false }
         };
     }

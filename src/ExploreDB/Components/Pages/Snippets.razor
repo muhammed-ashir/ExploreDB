@@ -6,6 +6,7 @@
 @inject NavigationManager Nav
 @inject IJSRuntime JS
 @inject ThemeService ThemeService
+@inject UserSettingsService UserSettingsService
 
 <div class="container-fluid d-flex flex-column" style="height: calc(100vh - 90px);">
     <!-- Top Header -->
@@ -364,6 +365,7 @@
             WordWrap = "on",
             LineNumbers = "on",
             FontSize = 13,
+            CopyWithSyntaxHighlighting = UserSettingsService.Settings.CopyWithSyntaxHighlighting,
             RenderLineHighlight = "all"
         };
     }

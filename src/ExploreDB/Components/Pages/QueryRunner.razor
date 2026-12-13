@@ -2216,6 +2216,7 @@
             FixedOverflowWidgets = true,
             AcceptSuggestionOnEnter = "on",
             WordBasedSuggestions = false,
+            CopyWithSyntaxHighlighting = UserSettingsService.Settings.CopyWithSyntaxHighlighting,
             Scrollbar = new EditorScrollbarOptions { UseShadows = false }
         };
     }
@@ -2736,17 +2737,7 @@
 
     [JSInvokable]
     public Task<string> GetClipboardTextAsync()
-    {
-        try
-        {
-            if (System.Windows.Clipboard.ContainsText())
-            {
-                return Task.FromResult(System.Windows.Clipboard.GetText());
-            }
-        }
-        catch { }
-        return Task.FromResult("");
-    }
+        => WindowManager.TryGetClipboardTextAsync();
 
     [JSInvokable]
     public async Task OpenFileFromShortcut()

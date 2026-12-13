@@ -6431,8 +6431,15 @@ window.registerSqlAutocomplete = (tables, views, columns, sps, functions, dotNet
                 window.attachSchemaHoverPopup(editor);
             }
 
+            if (typeof window.applyGlobalEditorDefaults === 'function') {
+                window.applyGlobalEditorDefaults(editor);
+            }
             try {
+                var copyWithSyntax = typeof window.editorCopyWithSyntaxHighlighting === 'boolean'
+                    ? window.editorCopyWithSyntaxHighlighting
+                    : true;
                 editor.updateOptions({
+                    copyWithSyntaxHighlighting: copyWithSyntax,
                     quickSuggestions: {
                         other: true,
                         comments: false,
@@ -6447,7 +6454,7 @@ window.registerSqlAutocomplete = (tables, views, columns, sps, functions, dotNet
                 });
             } catch (e) { }
 
-            // Working Paste in context menu (supported across WebView2)
+            // Unified Ctrl+V paste routed through Monaco's native paste engine + WebView2/.NET clipboard bridge
             if (!editor.getAction('custom-paste-action')) {
                 try {
                     editor.addAction({
@@ -6462,14 +6469,19 @@ window.registerSqlAutocomplete = (tables, views, columns, sps, functions, dotNet
                             if (activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA') && !activeEl.classList.contains('inputarea')) {
                                 return;
                             }
+                            if (!ed.hasTextFocus()) {
+                                ed.focus();
+                            }
+                            var pasteAction = ed.getAction && ed.getAction('editor.action.clipboardPasteAction');
+                            if (pasteAction) {
+                                try {
+                                    await pasteAction.run();
+                                    return;
+                                } catch (e) { }
+                            }
                             var text = await window.readClipboardText();
                             if (text) {
-                                var selection = ed.getSelection();
-                                ed.executeEdits('custom-paste', [{
-                                    range: selection,
-                                    text: text,
-                                    forceMoveMarkers: true
-                                }]);
+                                ed.trigger('keyboard', 'paste', { text: text });
                             }
                         }
                     });
@@ -6624,16 +6636,24 @@ window.registerSqlAutocomplete = (tables, views, columns, sps, functions, dotNet
 };
 
 window.readClipboardText = async function() {
-    if (window.globalShortcuts && window.globalShortcuts.queryRunnerInstance) {
+    if (typeof window.readClipboardTextViaBridge === 'function') {
         try {
-            var text = await window.globalShortcuts.queryRunnerInstance.invokeMethodAsync('GetClipboardTextAsync');
-            if (text) return text;
+            var bridgeRes = await window.readClipboardTextViaBridge();
+            if (bridgeRes && bridgeRes.handled) return bridgeRes.text;
+        } catch (e) { }
+    }
+    var helper = (typeof window.getExploreDbClipboardHelper === 'function' ? window.getExploreDbClipboardHelper() : null)
+        || (window.globalShortcuts && window.globalShortcuts.queryRunnerInstance);
+    if (helper) {
+        try {
+            var text = await helper.invokeMethodAsync('GetClipboardTextAsync');
+            if (typeof text === 'string' && text.length > 0) return text;
         } catch (e) { }
     }
     try {
         if (navigator.clipboard && navigator.clipboard.readText) {
-            var text = await navigator.clipboard.readText();
-            if (text) return text;
+            var clipText = await navigator.clipboard.readText();
+            if (clipText) return clipText;
         }
     } catch (e) { }
     return '';

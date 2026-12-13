@@ -1,0 +1,76 @@
+@using ExploreDB.Services
+@inject WindowManagerService WindowManager
+@inject UserSettingsService UserSettingsService
+@inject IJSRuntime JS
+@implements IDisposable
+
+@code {
+    public sealed record ClipboardReadResult(bool Success, string Text);
+
+    private DotNetObjectReference<ClipboardBridge>? _objRef;
+    private bool _disposed;
+
+    protected override void OnInitialized()
+    {
+        UserSettingsService.OnSettingsChanged += HandleSettingsChanged;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender && !_disposed)
+        {
+            _objRef = DotNetObjectReference.Create(this);
+            try
+            {
+                await JS.InvokeVoidAsync("registerClipboardBridge", _objRef);
+                await SyncEditorPreferencesAsync();
+            }
+            catch { }
+        }
+    }
+
+    [JSInvokable]
+    public async Task<ClipboardReadResult> GetClipboardTextResultAsync()
+    {
+        var (success, text) = await WindowManager.TryGetClipboardTextWithStatusAsync();
+        return new ClipboardReadResult(success, text);
+    }
+
+    [JSInvokable]
+    public Task<string> GetClipboardTextAsync()
+        => WindowManager.TryGetClipboardTextAsync();
+
+    [JSInvokable]
+    public Task<bool> SetClipboardTextAsync(string text)
+        => WindowManager.TrySetClipboardTextAsync(text ?? string.Empty);
+
+    private async void HandleSettingsChanged()
+    {
+        if (_disposed) return;
+        try
+        {
+            await InvokeAsync(SyncEditorPreferencesAsync);
+        }
+        catch { }
+    }
+
+    private async Task SyncEditorPreferencesAsync()
+    {
+        if (_disposed) return;
+        try
+        {
+            await JS.InvokeVoidAsync("setEditorFontSize", UserSettingsService.Settings.EditorFontSize);
+            await JS.InvokeVoidAsync("setEditorCopyWithSyntaxHighlighting", UserSettingsService.Settings.CopyWithSyntaxHighlighting);
+            await JS.InvokeVoidAsync("setUserSettings", UserSettingsService.Settings);
+        }
+        catch { }
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        UserSettingsService.OnSettingsChanged -= HandleSettingsChanged;
+        _objRef?.Dispose();
+        _objRef = null;
+    }
+}

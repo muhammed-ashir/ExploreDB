@@ -10,6 +10,7 @@
 @inject NavigationManager Nav
 @inject IJSRuntime JS
 @inject ThemeService ThemeService
+@inject UserSettingsService UserSettingsService
 @implements IDisposable
 
 <div class="container-fluid d-flex flex-column h-100 pb-3 sp-debugger-container" style="color: var(--app-text); min-height: 0; outline: none;" tabindex="0" @onkeydown="HandleKeyDown">
@@ -2613,6 +2614,7 @@
             LineNumbers = "on",
             ScrollBeyondLastLine = false,
             FontSize = 13,
+            CopyWithSyntaxHighlighting = UserSettingsService.Settings.CopyWithSyntaxHighlighting,
             GlyphMargin = true
         };
     }

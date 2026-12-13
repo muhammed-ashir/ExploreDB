@@ -16,6 +16,7 @@
 @inject ThemeService ThemeService
 @inject ToolRegistryService ToolService
 @inject WindowManagerService WindowManager
+@inject UserSettingsService UserSettingsService
 @implements IDisposable
 
 <div class="container-fluid h-100 d-flex flex-column pb-4">
@@ -2496,6 +2497,11 @@
     private async Task DiffEditorOnDidInit()
     {
         _isDiffEditorReady = true;
+        try
+        {
+            await JS.InvokeVoidAsync("setEditorCopyWithSyntaxHighlighting", UserSettingsService.Settings.CopyWithSyntaxHighlighting);
+        }
+        catch { }
         await UpdateDiffContentAsync();
     }
 

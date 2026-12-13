@@ -129,6 +129,153 @@
             } catch (e) { }
         };
 
+        window.editorCopyWithSyntaxHighlighting = (function () {
+            try {
+                return localStorage.getItem('editor_copy_with_syntax_highlighting') !== 'false';
+            } catch (e) {
+                return true;
+            }
+        })();
+
+        window.applyGlobalEditorDefaults = function (ed) {
+            if (!ed) return;
+            try {
+                ed.updateOptions({ copyWithSyntaxHighlighting: window.editorCopyWithSyntaxHighlighting });
+            } catch (e) { }
+            try {
+                if (!ed.__exploreDbContextFocusAttached && typeof ed.onContextMenu === 'function') {
+                    ed.__exploreDbContextFocusAttached = true;
+                    ed.onContextMenu(function () {
+                        try {
+                            if (!ed.hasTextFocus()) {
+                                ed.focus();
+                            }
+                        } catch (e2) { }
+                    });
+                }
+            } catch (e) { }
+        };
+
+        window.ensureGlobalMonacoDefaultsHooked = function () {
+            try {
+                if (typeof monaco === 'undefined' || !monaco.editor) return false;
+                if (!window.__exploreDbGlobalMonacoHooked) {
+                    window.__exploreDbGlobalMonacoHooked = true;
+                    if (typeof monaco.editor.onDidCreateEditor === 'function') {
+                        monaco.editor.onDidCreateEditor(window.applyGlobalEditorDefaults);
+                    }
+                }
+                if (typeof monaco.editor.getEditors === 'function') {
+                    monaco.editor.getEditors().forEach(window.applyGlobalEditorDefaults);
+                }
+                return true;
+            } catch (e) {
+                return false;
+            }
+        };
+
+        window.setEditorCopyWithSyntaxHighlighting = function (enabled) {
+            try {
+                var val = enabled !== false;
+                window.editorCopyWithSyntaxHighlighting = val;
+                localStorage.setItem('editor_copy_with_syntax_highlighting', val ? 'true' : 'false');
+                if (!window.ensureGlobalMonacoDefaultsHooked() && window.monaco && window.monaco.editor) {
+                    window.monaco.editor.getEditors().forEach(function (ed) {
+                        try { ed.updateOptions({ copyWithSyntaxHighlighting: val }); } catch (e2) { }
+                    });
+                }
+            } catch (e) { }
+        };
+
+        window.getExploreDbClipboardHelper = function () {
+            if (window.clipboardBridge) return window.clipboardBridge;
+            if (window.globalShortcuts && window.globalShortcuts.queryRunnerInstance) {
+                return window.globalShortcuts.queryRunnerInstance;
+            }
+            return null;
+        };
+
+        window.readClipboardTextViaBridge = async function () {
+            if (window.clipboardBridge) {
+                try {
+                    var res = await window.clipboardBridge.invokeMethodAsync('GetClipboardTextResultAsync');
+                    if (res && (res.success === true || res.Success === true)) {
+                        return { handled: true, text: (res.text !== undefined ? res.text : res.Text) || '' };
+                    }
+                } catch (e) { }
+            }
+            if (window.globalShortcuts && window.globalShortcuts.queryRunnerInstance) {
+                try {
+                    var text = await window.globalShortcuts.queryRunnerInstance.invokeMethodAsync('GetClipboardTextAsync');
+                    if (typeof text === 'string' && text.length > 0) {
+                        return { handled: true, text: text };
+                    }
+                } catch (e) { }
+            }
+            return { handled: false, text: '' };
+        };
+
+        window.installClipboardBridgeShim = function () {
+            try {
+                if (typeof navigator === 'undefined' || !navigator.clipboard) return;
+                var clip = navigator.clipboard;
+                if (clip._exploreDbClipboardPatched) return;
+                clip._exploreDbClipboardPatched = true;
+
+                var origReadText = typeof clip.readText === 'function' ? clip.readText.bind(clip) : null;
+                var patchedReadText = async function () {
+                    var bridgeRes = await window.readClipboardTextViaBridge();
+                    if (bridgeRes && bridgeRes.handled) {
+                        return bridgeRes.text;
+                    }
+                    if (origReadText) {
+                        return await origReadText();
+                    }
+                    return '';
+                };
+                try {
+                    clip.readText = patchedReadText;
+                } catch (e) {
+                    try {
+                        Object.defineProperty(clip, 'readText', { value: patchedReadText, configurable: true, writable: true });
+                    } catch (e2) { }
+                }
+
+                var origWriteText = typeof clip.writeText === 'function' ? clip.writeText.bind(clip) : null;
+                if (origWriteText) {
+                    var patchedWriteText = async function (text) {
+                        try {
+                            return await origWriteText(text);
+                        } catch (err) {
+                            var helper = window.getExploreDbClipboardHelper();
+                            if (helper) {
+                                try {
+                                    var ok = await helper.invokeMethodAsync('SetClipboardTextAsync', String(text ?? ''));
+                                    if (ok) return;
+                                } catch (e2) { }
+                            }
+                            throw err;
+                        }
+                    };
+                    try {
+                        clip.writeText = patchedWriteText;
+                    } catch (e) {
+                        try {
+                            Object.defineProperty(clip, 'writeText', { value: patchedWriteText, configurable: true, writable: true });
+                        } catch (e2) { }
+                    }
+                }
+            } catch (e) { }
+        };
+
+        window.registerClipboardBridge = function (dotNetHelper) {
+            window.clipboardBridge = dotNetHelper || null;
+            window.installClipboardBridgeShim();
+            window.ensureGlobalMonacoDefaultsHooked();
+        };
+
+        window.installClipboardBridgeShim();
+
         // Global Bootstrap Tooltip Initializer - Bulletproof SPA Engine
         let currentTooltipTarget = null;
         

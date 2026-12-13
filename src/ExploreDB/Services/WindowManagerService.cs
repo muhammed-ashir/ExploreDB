@@ -246,31 +246,64 @@ public class WindowManagerService
         }, DispatcherPriority.Background);
     }
 
-    public async Task<bool> TrySetClipboardTextAsync(string text)
+    private static async Task<(bool Succeeded, T Value)> RunClipboardOperationAsync<T>(Func<T> operation)
     {
-        if (string.IsNullOrEmpty(text)) return false;
         var dispatcher = Application.Current?.Dispatcher;
-        if (dispatcher == null) return false;
+        if (dispatcher == null) return (false, default!);
 
-        bool SetCore()
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            (bool Succeeded, T Value) result;
+            if (dispatcher.CheckAccess())
+            {
+                result = ExecuteClipboardCore();
+            }
+            else
+            {
+                result = await dispatcher.InvokeAsync(ExecuteClipboardCore).Task;
+            }
+
+            if (result.Succeeded) return result;
+            if (attempt < 2) await Task.Delay(15);
+        }
+
+        return (false, default!);
+
+        (bool Succeeded, T Value) ExecuteClipboardCore()
         {
             try
             {
-                Clipboard.SetDataObject(text, true);
-                return true;
+                return (true, operation());
             }
             catch
             {
-                return false;
+                return (false, default!);
             }
         }
+    }
 
-        if (dispatcher.CheckAccess())
+    public async Task<bool> TrySetClipboardTextAsync(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return false;
+        var (succeeded, value) = await RunClipboardOperationAsync(() =>
         {
-            return SetCore();
-        }
+            Clipboard.SetDataObject(text, true);
+            return true;
+        });
+        return succeeded && value;
+    }
 
-        return await dispatcher.InvokeAsync(SetCore).Task;
+    public async Task<(bool Success, string Text)> TryGetClipboardTextWithStatusAsync()
+    {
+        var (succeeded, value) = await RunClipboardOperationAsync(() =>
+            Clipboard.ContainsText() ? (Clipboard.GetText() ?? string.Empty) : string.Empty);
+        return (succeeded, value ?? string.Empty);
+    }
+
+    public async Task<string> TryGetClipboardTextAsync()
+    {
+        var (_, text) = await TryGetClipboardTextWithStatusAsync();
+        return text;
     }
 
     public void SetClipboardText(string text)

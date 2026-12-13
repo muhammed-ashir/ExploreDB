@@ -16,6 +16,7 @@
 @inject ThemeService ThemeService
 @inject ToolRegistryService ToolService
 @inject WindowManagerService WindowManager
+@inject UserSettingsService UserSettingsService
 @implements IDisposable
 
 <div class="container-fluid d-flex flex-column pb-2 overflow-hidden profiler-container" style="@(IsPopout ? "height: calc(100vh - 45px); max-height: calc(100vh - 45px);" : "")">
@@ -1978,6 +1979,7 @@
             FontSize = 13,
             WordWrap = "on",
             ReadOnly = true,
+            CopyWithSyntaxHighlighting = UserSettingsService.Settings.CopyWithSyntaxHighlighting,
             Scrollbar = new EditorScrollbarOptions { UseShadows = false }
         };
     }
