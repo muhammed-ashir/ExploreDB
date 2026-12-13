@@ -926,6 +926,17 @@
         try
         {
             await JS.InvokeVoidAsync("configureQueryEditor", "query-editor");
+            if (ActiveTab != null)
+            {
+                await JS.InvokeAsync<QueryTabEditorState?>(
+                    "activateQueryTabModel",
+                    "query-editor",
+                    null,
+                    TabId.ToString(),
+                    ActiveTab.Content,
+                    ActiveTab.GetEditorStateSnapshot());
+                await JS.InvokeVoidAsync("finalizeQueryTabViewRestore", "query-editor", TabId.ToString(), ActiveTab.GetEditorStateSnapshot());
+            }
             await JS.InvokeVoidAsync("initQueryEditorSplitter", _objRef, "popout-editor-resizer", "popout-editor-wrapper");
         }
         catch { }
@@ -1133,9 +1144,20 @@
         {
             try
             {
-                ActiveTab.Content = await _editor.GetValue();
+                var state = await JS.InvokeAsync<QueryTabEditorState?>("captureQueryTabState", "query-editor", TabId.ToString());
+                if (state != null)
+                {
+                    ActiveTab.ApplyEditorStateSnapshot(state);
+                }
+                else
+                {
+                    ActiveTab.Content = await _editor.GetValue();
+                }
             }
-            catch { }
+            catch
+            {
+                try { ActiveTab.Content = await _editor.GetValue(); } catch { }
+            }
         }
         WindowManager.DockQueryTab(TabId);
     }
@@ -1151,6 +1173,14 @@
         if (ActiveTab != null)
         {
             ActiveTab.Content = "";
+            ActiveTab.CursorLineNumber = 1;
+            ActiveTab.CursorColumn = 1;
+            ActiveTab.ScrollTop = 0;
+            ActiveTab.ScrollLeft = 0;
+            if (_isEditorReady)
+            {
+                try { await JS.InvokeVoidAsync("resetQueryTabViewState", "query-editor", TabId.ToString()); } catch { }
+            }
         }
         ShowClearConfirmation = false;
     }

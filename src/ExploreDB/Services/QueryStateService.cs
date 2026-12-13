@@ -26,6 +26,16 @@ public class QueryOutputMessage
     public override string ToString() => Text;
 }
 
+public class QueryTabEditorState
+{
+    public string? TabId { get; set; }
+    public string Content { get; set; } = "";
+    public int CursorLineNumber { get; set; } = 1;
+    public int CursorColumn { get; set; } = 1;
+    public double ScrollTop { get; set; } = 0;
+    public double ScrollLeft { get; set; } = 0;
+}
+
 public class QueryTab
 {
     public Guid Id { get; set; } = Guid.NewGuid();
@@ -34,6 +44,32 @@ public class QueryTab
     public string OriginalContent { get; set; } = "";
     public string? FilePath { get; set; }
     public bool IsPinned { get; set; } = false;
+    public int CursorLineNumber { get; set; } = 1;
+    public int CursorColumn { get; set; } = 1;
+    public double ScrollTop { get; set; } = 0;
+    public double ScrollLeft { get; set; } = 0;
+
+    public QueryTabEditorState GetEditorStateSnapshot() => new()
+    {
+        Content = Content,
+        CursorLineNumber = CursorLineNumber > 0 ? CursorLineNumber : 1,
+        CursorColumn = CursorColumn > 0 ? CursorColumn : 1,
+        ScrollTop = ScrollTop >= 0 ? ScrollTop : 0,
+        ScrollLeft = ScrollLeft >= 0 ? ScrollLeft : 0
+    };
+
+    public void ApplyEditorStateSnapshot(QueryTabEditorState? state, bool applyContent = true)
+    {
+        if (state == null) return;
+        if (applyContent && state.Content != null)
+        {
+            Content = state.Content;
+        }
+        CursorLineNumber = state.CursorLineNumber > 0 ? state.CursorLineNumber : 1;
+        CursorColumn = state.CursorColumn > 0 ? state.CursorColumn : 1;
+        ScrollTop = state.ScrollTop >= 0 ? state.ScrollTop : 0;
+        ScrollLeft = state.ScrollLeft >= 0 ? state.ScrollLeft : 0;
+    }
 
     [System.Text.Json.Serialization.JsonIgnore]
     public bool IsDirty => Content != OriginalContent;

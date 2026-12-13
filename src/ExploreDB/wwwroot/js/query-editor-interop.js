@@ -7524,6 +7524,14 @@ window.configureQueryEditor = function(editorId) {
             }
         });
 
+        if (typeof editor.onDidChangeModel === 'function') {
+            editor.onDidChangeModel(function () {
+                if (hoverState.isVisible && hoverState.currentEditor === editor) {
+                    hideHoverCardImmediate();
+                }
+            });
+        }
+
         editor.onDidDispose(function () {
             if (hoverState.currentEditor === editor) {
                 hideHoverCardImmediate();
@@ -8891,3 +8899,405 @@ window.initSpDebuggerGutter = function (editorId, dotNetHelper) {
         }, 150);
     }
 };
+
+// Per-tab Monaco ITextModel + ViewState manager (preserves cursor, selection, scroll, and Undo/Redo per tab)
+(function initQueryTabStateManager() {
+    var storesByEditor = new Map();
+
+    function getStore(editorId) {
+        var key = editorId || 'query-editor';
+        var store = storesByEditor.get(key);
+        if (!store) {
+            store = new Map();
+            storesByEditor.set(key, store);
+        }
+        return store;
+    }
+
+    function resolveQueryTabEditor(editorId) {
+        var bm = window.blazorMonaco;
+        if (bm && bm.editor && typeof bm.editor.getEditor === 'function') {
+            var direct = bm.editor.getEditor(editorId, true);
+            if (direct) return direct;
+        }
+        if (bm && Array.isArray(bm.editors)) {
+            var holder = bm.editors.find(function (h) { return h && h.id === editorId; });
+            if (holder && holder.editor) return holder.editor;
+        }
+        if (typeof monaco !== 'undefined' && monaco.editor && typeof monaco.editor.getEditors === 'function') {
+            var editors = monaco.editor.getEditors() || [];
+            if (editorId) {
+                for (var i = 0; i < editors.length; i++) {
+                    var c = typeof editors[i].getContainerDomNode === 'function' ? editors[i].getContainerDomNode() : null;
+                    if (c && (c.id === editorId || (c.closest && c.closest('#' + editorId)))) {
+                        return editors[i];
+                    }
+                }
+            }
+            if (editors.length > 0) return editors[0];
+        }
+        return null;
+    }
+
+    function normalizeFallbackState(fallbackState) {
+        if (!fallbackState) {
+            return { cursorLineNumber: 1, cursorColumn: 1, scrollTop: 0, scrollLeft: 0 };
+        }
+        var line = Number(fallbackState.cursorLineNumber !== undefined ? fallbackState.cursorLineNumber : fallbackState.CursorLineNumber) || 1;
+        var col = Number(fallbackState.cursorColumn !== undefined ? fallbackState.cursorColumn : fallbackState.CursorColumn) || 1;
+        var st = Number(fallbackState.scrollTop !== undefined ? fallbackState.scrollTop : fallbackState.ScrollTop) || 0;
+        var sl = Number(fallbackState.scrollLeft !== undefined ? fallbackState.scrollLeft : fallbackState.ScrollLeft) || 0;
+        return {
+            cursorLineNumber: line > 0 ? line : 1,
+            cursorColumn: col > 0 ? col : 1,
+            scrollTop: st >= 0 ? st : 0,
+            scrollLeft: sl >= 0 ? sl : 0
+        };
+    }
+
+    function applyViewStateOrFallback(editor, entry, fallbackState) {
+        if (!editor || !entry) return;
+        if (entry.viewState && typeof editor.restoreViewState === 'function') {
+            try {
+                editor.restoreViewState(entry.viewState);
+                return;
+            } catch (e) { }
+        }
+        var fb = normalizeFallbackState(fallbackState || entry);
+        var model = typeof editor.getModel === 'function' ? editor.getModel() : null;
+        var maxLine = model && typeof model.getLineCount === 'function' ? model.getLineCount() : fb.cursorLineNumber;
+        var targetLine = Math.max(1, Math.min(fb.cursorLineNumber, maxLine || 1));
+        var maxCol = model && typeof model.getLineMaxColumn === 'function' ? model.getLineMaxColumn(targetLine) : fb.cursorColumn;
+        var targetCol = Math.max(1, Math.min(fb.cursorColumn, maxCol || fb.cursorColumn));
+
+        if (typeof editor.setPosition === 'function') {
+            editor.setPosition({ lineNumber: targetLine, column: targetCol });
+        }
+        if (typeof editor.setScrollTop === 'function') {
+            editor.setScrollTop(fb.scrollTop);
+        }
+        if (typeof editor.setScrollLeft === 'function') {
+            editor.setScrollLeft(fb.scrollLeft);
+        }
+    }
+
+    function readLiveMetricsIntoEntry(editor, entry) {
+        if (!editor || !entry) return;
+        if (typeof editor.getPosition === 'function') {
+            var pos = editor.getPosition();
+            if (pos && pos.lineNumber > 0) {
+                entry.cursorLineNumber = pos.lineNumber;
+                entry.cursorColumn = pos.column > 0 ? pos.column : 1;
+            }
+        }
+        if (typeof editor.getScrollTop === 'function') {
+            var st = editor.getScrollTop();
+            if (typeof st === 'number' && !isNaN(st)) entry.scrollTop = Math.max(0, st);
+        }
+        if (typeof editor.getScrollLeft === 'function') {
+            var sl = editor.getScrollLeft();
+            if (typeof sl === 'number' && !isNaN(sl)) entry.scrollLeft = Math.max(0, sl);
+        }
+    }
+
+    function captureEntryState(editor, editorId, tabId) {
+        if (!editor || !tabId) return null;
+        var tabKey = String(tabId);
+        var store = getStore(editorId);
+        var entry = store.get(tabKey);
+        var model = typeof editor.getModel === 'function' ? editor.getModel() : null;
+        var validModel = model && !(typeof model.isDisposed === 'function' && model.isDisposed()) ? model : null;
+
+        if (!entry) {
+            entry = {
+                model: validModel,
+                viewState: null,
+                cursorLineNumber: 1,
+                cursorColumn: 1,
+                scrollTop: 0,
+                scrollLeft: 0,
+                restorePending: false,
+                restoreTimer: null
+            };
+            store.set(tabKey, entry);
+        } else if (validModel && String(editor._activeQueryTabId || '') === tabKey) {
+            entry.model = validModel;
+        }
+
+        if (String(editor._activeQueryTabId || '') === tabKey && !editor._isSwitchingTabModel && !entry.restorePending) {
+            if (typeof editor.saveViewState === 'function') {
+                try {
+                    var vs = editor.saveViewState();
+                    if (vs) entry.viewState = vs;
+                } catch (e) { }
+            }
+            readLiveMetricsIntoEntry(editor, entry);
+        }
+
+        var contentModel = (entry.model && !(typeof entry.model.isDisposed === 'function' && entry.model.isDisposed()))
+            ? entry.model
+            : validModel;
+        var content = contentModel && typeof contentModel.getValue === 'function'
+            ? contentModel.getValue()
+            : (typeof editor.getValue === 'function' ? editor.getValue() : '');
+
+        return {
+            tabId: tabKey,
+            content: content,
+            cursorLineNumber: entry.cursorLineNumber || 1,
+            cursorColumn: entry.cursorColumn || 1,
+            scrollTop: entry.scrollTop || 0,
+            scrollLeft: entry.scrollLeft || 0
+        };
+    }
+
+    function attachTabTracking(editor, editorId) {
+        if (!editor || editor._exploreDbTabTrackingAttached) return;
+        editor._exploreDbTabTrackingAttached = true;
+
+        if (typeof editor.onDidChangeCursorSelection === 'function') {
+            editor.onDidChangeCursorSelection(function () {
+                if (editor._isSwitchingTabModel) return;
+                var activeKey = editor._activeQueryTabId ? String(editor._activeQueryTabId) : '';
+                if (!activeKey) return;
+                var entry = getStore(editorId).get(activeKey);
+                if (entry && entry.restorePending) return;
+                captureEntryState(editor, editorId, activeKey);
+            });
+        }
+
+        if (typeof editor.onDidScrollChange === 'function') {
+            editor.onDidScrollChange(function () {
+                if (editor._isSwitchingTabModel) return;
+                var activeKey = editor._activeQueryTabId ? String(editor._activeQueryTabId) : '';
+                if (!activeKey) return;
+                var entry = getStore(editorId).get(activeKey);
+                if (entry && entry.restorePending) return;
+
+                if (editor._exploreDbScrollSaveTimer) {
+                    clearTimeout(editor._exploreDbScrollSaveTimer);
+                }
+                editor._exploreDbScrollSaveTimer = setTimeout(function () {
+                    editor._exploreDbScrollSaveTimer = null;
+                    if (editor._isSwitchingTabModel) return;
+                    var currentKey = editor._activeQueryTabId ? String(editor._activeQueryTabId) : '';
+                    if (currentKey !== activeKey) return;
+                    var curEntry = getStore(editorId).get(currentKey);
+                    if (curEntry && curEntry.restorePending) return;
+                    captureEntryState(editor, editorId, currentKey);
+                }, 60);
+            });
+        }
+
+        if (typeof editor.dispose === 'function' && !editor._exploreDbDisposeWrapped) {
+            editor._exploreDbDisposeWrapped = true;
+            var origDispose = editor.dispose.bind(editor);
+            editor.dispose = function () {
+                if (editor._exploreDbScrollSaveTimer) {
+                    clearTimeout(editor._exploreDbScrollSaveTimer);
+                    editor._exploreDbScrollSaveTimer = null;
+                }
+                var activeKey = editor._activeQueryTabId ? String(editor._activeQueryTabId) : '';
+                if (activeKey) {
+                    var activeEntry = getStore(editorId).get(activeKey);
+                    if (activeEntry) activeEntry.restorePending = false;
+                    captureEntryState(editor, editorId, activeKey);
+                }
+                return origDispose();
+            };
+        }
+    }
+
+    function getOrCreateTabModel(editorId, tabKey, content) {
+        var store = getStore(editorId);
+        var entry = store.get(tabKey);
+        var text = String(content ?? '');
+        var model = entry && entry.model && !(typeof entry.model.isDisposed === 'function' && entry.model.isDisposed())
+            ? entry.model
+            : null;
+
+        if (!model && typeof monaco !== 'undefined' && monaco.editor && monaco.Uri && typeof monaco.Uri.parse === 'function') {
+            var uriStr = 'inmemory://exploredb/tabs/' + encodeURIComponent(editorId || 'query-editor') + '/' + encodeURIComponent(tabKey) + '.sql';
+            var uri = monaco.Uri.parse(uriStr);
+            if (typeof monaco.editor.getModel === 'function') {
+                var existing = monaco.editor.getModel(uri);
+                if (existing && !(typeof existing.isDisposed === 'function' && existing.isDisposed())) {
+                    model = existing;
+                }
+            }
+            if (!model && typeof monaco.editor.createModel === 'function') {
+                model = monaco.editor.createModel(text, 'sql', uri);
+            }
+        }
+
+        if (model && typeof model.getValue === 'function' && model.getValue() !== text) {
+            model.setValue(text);
+        }
+
+        if (!entry) {
+            entry = {
+                model: model,
+                viewState: null,
+                cursorLineNumber: 1,
+                cursorColumn: 1,
+                scrollTop: 0,
+                scrollLeft: 0,
+                restorePending: false,
+                restoreTimer: null
+            };
+            store.set(tabKey, entry);
+        } else {
+            entry.model = model;
+        }
+        return entry;
+    }
+
+    window.captureQueryTabState = function (editorId, tabId) {
+        var edKey = editorId || 'query-editor';
+        var editor = resolveQueryTabEditor(edKey);
+        if (!editor) return null;
+        attachTabTracking(editor, edKey);
+        var targetKey = tabId || editor._activeQueryTabId;
+        if (!targetKey) return null;
+        return captureEntryState(editor, edKey, targetKey);
+    };
+
+    window.activateQueryTabModel = function (editorId, prevTabId, nextTabId, nextContent, fallbackState) {
+        var edKey = editorId || 'query-editor';
+        var editor = resolveQueryTabEditor(edKey);
+        if (!editor || !nextTabId) return null;
+
+        attachTabTracking(editor, edKey);
+
+        if (editor._exploreDbScrollSaveTimer) {
+            clearTimeout(editor._exploreDbScrollSaveTimer);
+            editor._exploreDbScrollSaveTimer = null;
+        }
+
+        var nextKey = String(nextTabId);
+        var effectivePrevKey = prevTabId
+            ? String(prevTabId)
+            : (editor._activeQueryTabId && String(editor._activeQueryTabId) !== nextKey ? String(editor._activeQueryTabId) : '');
+
+        var prevSnapshot = null;
+        if (effectivePrevKey && effectivePrevKey !== nextKey) {
+            prevSnapshot = captureEntryState(editor, edKey, effectivePrevKey);
+        }
+
+        var nextEntry = getOrCreateTabModel(edKey, nextKey, nextContent);
+        if (nextEntry.restoreTimer) {
+            clearTimeout(nextEntry.restoreTimer);
+            nextEntry.restoreTimer = null;
+        }
+        nextEntry.restorePending = true;
+        nextEntry.restoreTimer = setTimeout(function () {
+            nextEntry.restoreTimer = null;
+            nextEntry.restorePending = false;
+        }, 300);
+
+        editor._isSwitchingTabModel = true;
+        editor._activeQueryTabId = nextKey;
+        try {
+            if (nextEntry.model && typeof editor.setModel === 'function') {
+                var currentModel = typeof editor.getModel === 'function' ? editor.getModel() : null;
+                if (currentModel !== nextEntry.model) {
+                    editor.setModel(nextEntry.model);
+                }
+            } else if (typeof editor.setValue === 'function') {
+                editor.setValue(String(nextContent ?? ''));
+            }
+            applyViewStateOrFallback(editor, nextEntry, fallbackState);
+        } finally {
+            editor._isSwitchingTabModel = false;
+        }
+
+        return prevSnapshot;
+    };
+
+    window.finalizeQueryTabViewRestore = function (editorId, tabId, fallbackState) {
+        var edKey = editorId || 'query-editor';
+        var editor = resolveQueryTabEditor(edKey);
+        if (!editor || !tabId) return;
+
+        var tabKey = String(tabId);
+        if (String(editor._activeQueryTabId || '') !== tabKey) return;
+
+        var entry = getStore(edKey).get(tabKey);
+        if (!entry) return;
+
+        if (entry.restoreTimer) {
+            clearTimeout(entry.restoreTimer);
+            entry.restoreTimer = null;
+        }
+
+        editor._isSwitchingTabModel = true;
+        try {
+            if (typeof editor.layout === 'function') {
+                editor.layout();
+            }
+            applyViewStateOrFallback(editor, entry, fallbackState);
+            entry.restorePending = false;
+            readLiveMetricsIntoEntry(editor, entry);
+        } finally {
+            editor._isSwitchingTabModel = false;
+        }
+    };
+
+    window.resetQueryTabViewState = function (editorId, tabId) {
+        var edKey = editorId || 'query-editor';
+        var store = getStore(edKey);
+        if (tabId) {
+            var entry = store.get(String(tabId));
+            if (entry) {
+                entry.viewState = null;
+                entry.cursorLineNumber = 1;
+                entry.cursorColumn = 1;
+                entry.scrollTop = 0;
+                entry.scrollLeft = 0;
+                entry.restorePending = false;
+            }
+        }
+        var editor = resolveQueryTabEditor(edKey);
+        if (editor && (!tabId || String(editor._activeQueryTabId || '') === String(tabId))) {
+            editor._isSwitchingTabModel = true;
+            try {
+                if (typeof editor.setPosition === 'function') editor.setPosition({ lineNumber: 1, column: 1 });
+                if (typeof editor.setScrollTop === 'function') editor.setScrollTop(0);
+                if (typeof editor.setScrollLeft === 'function') editor.setScrollLeft(0);
+            } finally {
+                editor._isSwitchingTabModel = false;
+            }
+        }
+    };
+
+    window.disposeQueryTabModels = function (editorId, tabIds) {
+        if (!Array.isArray(tabIds) || tabIds.length === 0) return;
+        var edKey = editorId || 'query-editor';
+        var store = getStore(edKey);
+        var editor = resolveQueryTabEditor(edKey);
+        var activeKey = editor && editor._activeQueryTabId ? String(editor._activeQueryTabId) : '';
+
+        for (var i = 0; i < tabIds.length; i++) {
+            var key = String(tabIds[i]);
+            var entry = store.get(key);
+            if (!entry) continue;
+            if (entry.restoreTimer) {
+                clearTimeout(entry.restoreTimer);
+                entry.restoreTimer = null;
+            }
+            if (key === activeKey && editor) {
+                continue;
+            }
+            try {
+                if (entry.model && !(typeof entry.model.isDisposed === 'function' && entry.model.isDisposed()) && typeof entry.model.dispose === 'function') {
+                    entry.model.dispose();
+                }
+            } catch (e) { }
+            store.delete(key);
+        }
+    };
+
+    window.getCachedQueryTabCount = function (editorId) {
+        return getStore(editorId || 'query-editor').size;
+    };
+})();

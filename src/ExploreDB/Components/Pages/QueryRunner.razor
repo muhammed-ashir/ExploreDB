@@ -1119,9 +1119,9 @@
         }
 
         var currentTab = QueryStateService.Tabs.FirstOrDefault(t => t.Id == QueryStateService.ActiveTabId);
-        if (currentTab != null && _editor != null)
+        if (currentTab != null)
         {
-            currentTab.Content = await _editor.GetValue();
+            await SyncActiveTabFromEditorAsync();
         }
 
         string tabName = "Definition.sql";
@@ -1158,14 +1158,11 @@
             ConnectionString = ConnectionService.ConnectionString
         };
 
+        var prevTab = currentTab;
         QueryStateService.Tabs.Add(newTab);
+        await ActivateTabInEditorAsync(newTab, prevTab);
         QueryStateService.ActiveTabId = newTab.Id;
         await QueryStateService.SaveTabsAsync();
-
-        if (_editor != null)
-        {
-            await _editor.SetValue(code);
-        }
 
         StateHasChanged();
     }
@@ -1250,6 +1247,7 @@
     private bool ShowDangerousQueryWarning = false;
     private TaskCompletionSource<bool>? _dangerousQueryTcs;
     private Guid? TabIdToClose = null;
+    private Guid? _pendingTabViewRestoreId = null;
     private bool _showTabContextMenu = false;
     private double _tabContextMenuX = 0;
     private double _tabContextMenuY = 0;
@@ -1315,21 +1313,96 @@
 
 #endif
 
+    private async Task SyncActiveTabFromEditorAsync()
+    {
+        if (_editor == null || !_isEditorReady) return;
+        var activeTab = QueryStateService.Tabs.FirstOrDefault(t => t.Id == QueryStateService.ActiveTabId);
+        if (activeTab == null) return;
+
+        try
+        {
+            var state = await JS.InvokeAsync<QueryTabEditorState?>("captureQueryTabState", "query-editor", activeTab.Id.ToString());
+            if (state != null)
+            {
+                activeTab.ApplyEditorStateSnapshot(state);
+                return;
+            }
+        }
+        catch { }
+
+        try
+        {
+            activeTab.Content = await _editor.GetValue();
+        }
+        catch { }
+    }
+
+    private async Task ActivateTabInEditorAsync(QueryTab targetTab, QueryTab? previousTab = null, bool finalizeImmediately = false)
+    {
+        if (targetTab == null) return;
+        _saveDebounceTimer?.Stop();
+
+        if (_editor == null || !_isEditorReady) return;
+
+        _pendingTabViewRestoreId = finalizeImmediately ? null : targetTab.Id;
+        try
+        {
+            var prevState = await JS.InvokeAsync<QueryTabEditorState?>(
+                "activateQueryTabModel",
+                "query-editor",
+                previousTab?.Id.ToString(),
+                targetTab.Id.ToString(),
+                targetTab.Content,
+                targetTab.GetEditorStateSnapshot());
+
+            if (prevState != null)
+            {
+                if (previousTab != null && previousTab.Id != targetTab.Id)
+                {
+                    previousTab.ApplyEditorStateSnapshot(prevState);
+                }
+                else if (Guid.TryParse(prevState.TabId, out var resolvedPrevId) && resolvedPrevId != targetTab.Id)
+                {
+                    var resolvedPrevTab = QueryStateService.Tabs.FirstOrDefault(t => t.Id == resolvedPrevId);
+                    resolvedPrevTab?.ApplyEditorStateSnapshot(prevState);
+                }
+            }
+
+            if (finalizeImmediately)
+            {
+                await JS.InvokeVoidAsync("finalizeQueryTabViewRestore", "query-editor", targetTab.Id.ToString(), targetTab.GetEditorStateSnapshot());
+            }
+        }
+        catch
+        {
+            try { await _editor.SetValue(targetTab.Content); } catch { }
+        }
+    }
+
+    private async Task DisposeTabModelsInJsAsync(IEnumerable<Guid> tabIds)
+    {
+        if (!_isEditorReady) return;
+        var ids = tabIds.Select(id => id.ToString()).Distinct().ToArray();
+        if (ids.Length == 0) return;
+        try
+        {
+            await JS.InvokeVoidAsync("disposeQueryTabModels", "query-editor", ids);
+        }
+        catch { }
+    }
+
     private async void HandleTabUpdated(Guid tabId)
     {
         try
         {
-            if (QueryStateService.ActiveTabId == tabId && _editor != null)
+            var tab = QueryStateService.Tabs.FirstOrDefault(t => t.Id == tabId);
+            if (tab == null)
             {
-                var tab = QueryStateService.Tabs.FirstOrDefault(t => t.Id == tabId);
-                if (tab != null)
-                {
-                    var currentEditorContent = await _editor.GetValue();
-                    if (currentEditorContent != tab.Content)
-                    {
-                        await _editor.SetValue(tab.Content);
-                    }
-                }
+                await DisposeTabModelsInJsAsync(new[] { tabId });
+            }
+            else if (QueryStateService.ActiveTabId == tabId && _editor != null && _isEditorReady)
+            {
+                await ActivateTabInEditorAsync(tab);
             }
             await InvokeAsync(StateHasChanged);
         }
@@ -1463,6 +1536,14 @@
         if (activeTab != null)
         {
             activeTab.Content = "";
+            activeTab.CursorLineNumber = 1;
+            activeTab.CursorColumn = 1;
+            activeTab.ScrollTop = 0;
+            activeTab.ScrollLeft = 0;
+            if (_isEditorReady)
+            {
+                try { await JS.InvokeVoidAsync("resetQueryTabViewState", "query-editor", activeTab.Id.ToString()); } catch { }
+            }
         }
         ShowClearConfirmation = false;
     }
@@ -1610,6 +1691,17 @@
             }
             catch { }
         }
+
+        if (_pendingTabViewRestoreId.HasValue && _isEditorReady && ActiveTab != _fallbackTab && _pendingTabViewRestoreId.Value == ActiveTab.Id)
+        {
+            var restoreId = _pendingTabViewRestoreId.Value;
+            _pendingTabViewRestoreId = null;
+            try
+            {
+                await JS.InvokeVoidAsync("finalizeQueryTabViewRestore", "query-editor", restoreId.ToString(), ActiveTab.GetEditorStateSnapshot());
+            }
+            catch { }
+        }
     }
 
     private bool _tabStripWheelInit = false;
@@ -1675,6 +1767,7 @@
 
     private async Task HandleRestoreSessionAsync(bool restore)
     {
+        var previousTabIds = QueryStateService.Tabs.Select(t => t.Id).ToList();
         ShowRestoreSessionPrompt = false;
         if (restore)
         {
@@ -1706,9 +1799,10 @@
         QueryStateService.Initialized = true;
         
         var currentTab = QueryStateService.Tabs.FirstOrDefault(t => t.Id == QueryStateService.ActiveTabId);
-        if (currentTab != null && _editor != null)
+        if (currentTab != null)
         {
-            await _editor.SetValue(currentTab.Content);
+            await ActivateTabInEditorAsync(currentTab);
+            await DisposeTabModelsInJsAsync(previousTabIds.Where(id => id != currentTab.Id));
         }
         
         StateHasChanged();
@@ -1732,18 +1826,10 @@
         _ = ClearSqlFormatMarkersAsync();
         
         var currentTab = QueryStateService.Tabs.FirstOrDefault(t => t.Id == QueryStateService.ActiveTabId);
-        if (currentTab != null && _editor != null)
-        {
-            currentTab.Content = await _editor.GetValue();
-        }
-
-        QueryStateService.ActiveTabId = tabId;
         var newTab = QueryStateService.Tabs.First(t => t.Id == tabId);
-        
-        if (_editor != null)
-        {
-            await _editor.SetValue(newTab.Content);
-        }
+
+        await ActivateTabInEditorAsync(newTab, currentTab);
+        QueryStateService.ActiveTabId = tabId;
         
         if (string.IsNullOrEmpty(newTab.ConnectionString))
         {
@@ -1768,9 +1854,9 @@
         }
 
         var currentTab = QueryStateService.Tabs.FirstOrDefault(t => t.Id == QueryStateService.ActiveTabId);
-        if (currentTab != null && _editor != null)
+        if (currentTab != null)
         {
-            currentTab.Content = await _editor.GetValue();
+            await SyncActiveTabFromEditorAsync();
         }
 
         int newCount = 1;
@@ -1784,12 +1870,8 @@
             ConnectionString = ConnectionService.ConnectionString
         };
         QueryStateService.Tabs.Add(newTab);
+        await ActivateTabInEditorAsync(newTab, currentTab);
         QueryStateService.ActiveTabId = newTab.Id;
-
-        if (_editor != null)
-        {
-            await _editor.SetValue(newTab.Content);
-        }
         await QueryStateService.SaveTabsAsync();
         await ScrollActiveTabIntoViewAsync();
     }
@@ -1826,13 +1908,10 @@
                     ConnectionString = ConnectionService.ConnectionString
                 };
                 QueryStateService.Tabs.Add(newTab);
+                await ActivateTabInEditorAsync(newTab, currentTab);
                 QueryStateService.ActiveTabId = newTab.Id;
                 await QueryStateService.SaveTabsAsync();
-                
-                if (_editor != null)
-                {
-                    await _editor.SetValue(text);
-                }
+                await ScrollActiveTabIntoViewAsync();
             }
         }
         catch { }
@@ -1853,7 +1932,7 @@
 
         if (QueryStateService.ActiveTabId == tabId && _editor != null)
         {
-            tabToPop.Content = await _editor.GetValue();
+            await SyncActiveTabFromEditorAsync();
         }
 
         tabToPop.IsPoppedOut = true;
@@ -1865,10 +1944,15 @@
             var nextTab = QueryStateService.Tabs.FirstOrDefault(t => !t.IsPoppedOut);
             if (nextTab != null)
             {
-                await SwitchTabAsync(nextTab.Id);
+                await ActivateTabInEditorAsync(nextTab);
+                QueryStateService.ActiveTabId = nextTab.Id;
+                SyncActiveConnectionToTab(nextTab);
+                await QueryStateService.SaveTabsAsync();
+                await ScrollActiveTabIntoViewAsync();
             }
         }
-        
+
+        await DisposeTabModelsInJsAsync(new[] { tabId });
         QueryStateService.NotifyTabUpdated(tabId);
     }
 
@@ -1882,8 +1966,8 @@
         string currentContent = tabToRemove.Content;
         if (QueryStateService.ActiveTabId == tabId && _editor != null)
         {
-            currentContent = await _editor.GetValue();
-            tabToRemove.Content = currentContent;
+            await SyncActiveTabFromEditorAsync();
+            currentContent = tabToRemove.Content;
         }
 
         bool hasUnsavedChanges = tabToRemove.IsDirty && (!string.IsNullOrEmpty(tabToRemove.FilePath) || !string.IsNullOrWhiteSpace(currentContent));
@@ -1919,26 +2003,21 @@
                     ConnectionString = ConnectionService.ConnectionString
                 };
                 QueryStateService.Tabs.Add(freshTab);
+                await ActivateTabInEditorAsync(freshTab);
                 QueryStateService.ActiveTabId = freshTab.Id;
-                if (_editor != null)
-                {
-                    await _editor.SetValue("");
-                }
             }
             else if (QueryStateService.ActiveTabId == idToClose)
             {
                 var newTab = QueryStateService.Tabs.FirstOrDefault(t => !t.IsPoppedOut) ?? QueryStateService.Tabs.First();
+                await ActivateTabInEditorAsync(newTab);
                 QueryStateService.ActiveTabId = newTab.Id;
-                if (_editor != null)
-                {
-                    await _editor.SetValue(newTab.Content);
-                }
                 
                 if (newTab.ConnectionString != ConnectionService.ConnectionString && !string.IsNullOrEmpty(newTab.ConnectionString))
                 {
                     SyncActiveConnectionToTab(newTab);
                 }
             }
+            await DisposeTabModelsInJsAsync(new[] { idToClose });
             await QueryStateService.SaveTabsAsync();
             await ScrollActiveTabIntoViewAsync();
         }
@@ -1953,7 +2032,7 @@
     {
         if (_editor != null)
         {
-            ActiveTab.Content = await _editor.GetValue();
+            await SyncActiveTabFromEditorAsync();
         }
 
         bool hasUnsaved = QueryStateService.Tabs.Where(t => !t.IsPinned).Any(t => t.IsDirty && (!string.IsNullOrEmpty(t.FilePath) || !string.IsNullOrWhiteSpace(t.Content)));
@@ -2000,10 +2079,11 @@
         string currentContent = sourceTab.Content;
         if (QueryStateService.ActiveTabId == tabId && _editor != null)
         {
-            currentContent = await _editor.GetValue();
-            sourceTab.Content = currentContent;
+            await SyncActiveTabFromEditorAsync();
+            currentContent = sourceTab.Content;
         }
 
+        var prevActiveTab = QueryStateService.Tabs.FirstOrDefault(t => t.Id == QueryStateService.ActiveTabId);
         var newTab = new QueryTab
         {
             Id = Guid.NewGuid(),
@@ -2015,12 +2095,8 @@
         };
 
         QueryStateService.Tabs.Add(newTab);
+        await ActivateTabInEditorAsync(newTab, prevActiveTab);
         QueryStateService.ActiveTabId = newTab.Id;
-
-        if (_editor != null)
-        {
-            await _editor.SetValue(newTab.Content);
-        }
 
         await QueryStateService.SaveTabsAsync();
         await ScrollActiveTabIntoViewAsync();
@@ -2030,12 +2106,13 @@
     {
         if (_editor != null)
         {
-            ActiveTab.Content = await _editor.GetValue();
+            await SyncActiveTabFromEditorAsync();
         }
 
         var tabsToClose = QueryStateService.Tabs
             .Where(t => t.Id != keepTabId && !t.IsPinned)
             .ToList();
+        var closedTabIds = tabsToClose.Select(t => t.Id).ToList();
 
         foreach (var tab in tabsToClose)
         {
@@ -2046,17 +2123,19 @@
             QueryStateService.Tabs.Remove(tab);
         }
 
-        QueryStateService.ActiveTabId = keepTabId;
         var activeTab = QueryStateService.Tabs.FirstOrDefault(t => t.Id == keepTabId);
         if (activeTab != null)
         {
-            if (_editor != null)
-            {
-                await _editor.SetValue(activeTab.Content);
-            }
+            await ActivateTabInEditorAsync(activeTab);
+            QueryStateService.ActiveTabId = keepTabId;
             SyncActiveConnectionToTab(activeTab);
         }
+        else
+        {
+            QueryStateService.ActiveTabId = keepTabId;
+        }
 
+        await DisposeTabModelsInJsAsync(closedTabIds);
         await QueryStateService.SaveTabsAsync();
         await ScrollActiveTabIntoViewAsync();
     }
@@ -2065,7 +2144,7 @@
     {
         if (_editor != null)
         {
-            ActiveTab.Content = await _editor.GetValue();
+            await SyncActiveTabFromEditorAsync();
         }
 
         var orderedTabs = QueryStateService.Tabs.Where(t => !t.IsPoppedOut).OrderByDescending(t => t.IsPinned).ToList();
@@ -2073,6 +2152,7 @@
         if (currentIndex < 0 || currentIndex >= orderedTabs.Count - 1) return;
 
         var tabsToClose = orderedTabs.Skip(currentIndex + 1).Where(t => !t.IsPinned).ToList();
+        var closedTabIds = tabsToClose.Select(t => t.Id).ToList();
 
         foreach (var tab in tabsToClose)
         {
@@ -2085,18 +2165,20 @@
 
         if (!QueryStateService.Tabs.Any(t => t.Id == QueryStateService.ActiveTabId))
         {
-            QueryStateService.ActiveTabId = currentTabId;
             var activeTab = QueryStateService.Tabs.FirstOrDefault(t => t.Id == currentTabId);
             if (activeTab != null)
             {
-                if (_editor != null)
-                {
-                    await _editor.SetValue(activeTab.Content);
-                }
+                await ActivateTabInEditorAsync(activeTab);
+                QueryStateService.ActiveTabId = currentTabId;
                 SyncActiveConnectionToTab(activeTab);
+            }
+            else
+            {
+                QueryStateService.ActiveTabId = currentTabId;
             }
         }
 
+        await DisposeTabModelsInJsAsync(closedTabIds);
         await QueryStateService.SaveTabsAsync();
         await ScrollActiveTabIntoViewAsync();
     }
@@ -2104,6 +2186,7 @@
     private async Task<bool> HandleClearAllTabsWithPinsAsync()
     {
         var unpinnedTabs = QueryStateService.Tabs.Where(t => !t.IsPinned).ToList();
+        var closedTabIds = unpinnedTabs.Select(t => t.Id).ToList();
         foreach (var tab in unpinnedTabs)
         {
             if (tab.QueryCts != null && !tab.QueryCts.IsCancellationRequested)
@@ -2122,23 +2205,18 @@
                 ConnectionString = ConnectionService.ConnectionString
             };
             QueryStateService.Tabs.Add(newTab);
+            await ActivateTabInEditorAsync(newTab);
             QueryStateService.ActiveTabId = newTab.Id;
-            if (_editor != null)
-            {
-                await _editor.SetValue("");
-            }
         }
         else
         {
             var active = QueryStateService.Tabs.FirstOrDefault(t => t.Id == QueryStateService.ActiveTabId) ?? QueryStateService.Tabs.First();
+            await ActivateTabInEditorAsync(active);
             QueryStateService.ActiveTabId = active.Id;
-            if (_editor != null)
-            {
-                await _editor.SetValue(active.Content);
-            }
             SyncActiveConnectionToTab(active);
         }
 
+        await DisposeTabModelsInJsAsync(closedTabIds);
         await QueryStateService.SaveTabsAsync();
         IsTabDropdownOpen = false;
         ShowClearAllTabsConfirmation = false;
@@ -2229,6 +2307,10 @@
             _objRef = DotNetObjectReference.Create(this);
             await JS.InvokeVoidAsync("window.globalShortcuts.registerQueryRunner", _objRef);
             await JS.InvokeVoidAsync("configureQueryEditor", "query-editor");
+            if (ActiveTab != _fallbackTab)
+            {
+                await ActivateTabInEditorAsync(ActiveTab, finalizeImmediately: true);
+            }
             await JS.InvokeVoidAsync("initQueryEditorSplitter", _objRef);
             await UpdateEditorSnippetsAsync();
             
@@ -2635,9 +2717,21 @@
         if (!string.IsNullOrWhiteSpace(InitialQuery))
         {
             QueryStateService.CustomQuery = InitialQuery;
+            if (ActiveTab != _fallbackTab)
+            {
+                ActiveTab.Content = InitialQuery;
+                ActiveTab.CursorLineNumber = 1;
+                ActiveTab.CursorColumn = 1;
+                ActiveTab.ScrollTop = 0;
+                ActiveTab.ScrollLeft = 0;
+            }
             if (_editor != null)
             {
                 await _editor.SetValue(InitialQuery);
+                if (_isEditorReady && ActiveTab != _fallbackTab)
+                {
+                    try { await JS.InvokeVoidAsync("resetQueryTabViewState", "query-editor", ActiveTab.Id.ToString()); } catch { }
+                }
             }
         }
     }
