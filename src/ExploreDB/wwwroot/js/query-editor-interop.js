@@ -6465,23 +6465,22 @@ window.registerSqlAutocomplete = (tables, views, columns, sps, functions, dotNet
                             monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyV
                         ],
                         run: async function(ed) {
-                            var activeEl = document.activeElement;
-                            if (activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA') && !activeEl.classList.contains('inputarea')) {
+                            if (typeof window.isExternalTextInputElement === 'function' &&
+                                window.isExternalTextInputElement(document.activeElement)) {
                                 return;
                             }
-                            if (!ed.hasTextFocus()) {
+                            if (typeof window.pasteIntoMonacoEditor === 'function') {
+                                await window.pasteIntoMonacoEditor(ed);
+                                return;
+                            }
+                            if (typeof ed.hasTextFocus === 'function' && !ed.hasTextFocus() && typeof ed.focus === 'function') {
                                 ed.focus();
                             }
-                            var pasteAction = ed.getAction && ed.getAction('editor.action.clipboardPasteAction');
-                            if (pasteAction) {
-                                try {
-                                    await pasteAction.run();
-                                    return;
-                                } catch (e) { }
-                            }
-                            var text = await window.readClipboardText();
-                            if (text) {
-                                ed.trigger('keyboard', 'paste', { text: text });
+                            if (typeof window.readClipboardText === 'function') {
+                                var text = await window.readClipboardText();
+                                if (text) {
+                                    ed.trigger('keyboard', 'paste', { text: text });
+                                }
                             }
                         }
                     });
@@ -6633,30 +6632,6 @@ window.registerSqlAutocomplete = (tables, views, columns, sps, functions, dotNet
             editors.forEach(window.setupEditorInstance);
         }
     }
-};
-
-window.readClipboardText = async function() {
-    if (typeof window.readClipboardTextViaBridge === 'function') {
-        try {
-            var bridgeRes = await window.readClipboardTextViaBridge();
-            if (bridgeRes && bridgeRes.handled) return bridgeRes.text;
-        } catch (e) { }
-    }
-    var helper = (typeof window.getExploreDbClipboardHelper === 'function' ? window.getExploreDbClipboardHelper() : null)
-        || (window.globalShortcuts && window.globalShortcuts.queryRunnerInstance);
-    if (helper) {
-        try {
-            var text = await helper.invokeMethodAsync('GetClipboardTextAsync');
-            if (typeof text === 'string' && text.length > 0) return text;
-        } catch (e) { }
-    }
-    try {
-        if (navigator.clipboard && navigator.clipboard.readText) {
-            var clipText = await navigator.clipboard.readText();
-            if (clipText) return clipText;
-        }
-    } catch (e) { }
-    return '';
 };
 
 window.configureQueryEditor = function(editorId) {

@@ -88,7 +88,7 @@
     <script src="_content/BlazorMonaco/jsInterop.js"></script>
     <script src="_content/BlazorMonaco/lib/monaco-editor/min/vs/loader.js"></script>
     <script src="_content/BlazorMonaco/lib/monaco-editor/min/vs/editor/editor.main.js"></script>
-    <script src="js/query-editor-interop.js?v=1.4"></script>
+    <script src="js/query-editor-interop.js?v=1.5"></script>
     <script src="_framework/blazor.webview.js"></script>
     <script>
         // Global Theme Switcher
@@ -137,23 +137,135 @@
             }
         })();
 
+        window.isMonacoEditorReadOnly = function (ed) {
+            if (!ed) return true;
+            try {
+                if (typeof monaco !== 'undefined' && monaco.editor) {
+                    if (monaco.editor.EditorOption && typeof monaco.editor.EditorOption.readOnly === 'number' && typeof ed.getOption === 'function') {
+                        return !!ed.getOption(monaco.editor.EditorOption.readOnly);
+                    }
+                    if (monaco.editor.EditorOptions && monaco.editor.EditorOptions.readOnly && typeof monaco.editor.EditorOptions.readOnly.id === 'number' && typeof ed.getOption === 'function') {
+                        return !!ed.getOption(monaco.editor.EditorOptions.readOnly.id);
+                    }
+                }
+                if (typeof ed.getRawOptions === 'function') {
+                    return !!ed.getRawOptions().readOnly;
+                }
+            } catch (e) { }
+            return false;
+        };
+
+        window.isExternalTextInputElement = function (el) {
+            if (!el) return false;
+            var tag = el.tagName;
+            if ((tag === 'INPUT' || tag === 'TEXTAREA') && (!el.classList || !el.classList.contains('inputarea'))) {
+                return true;
+            }
+            if (el.closest && el.closest('.find-widget, .monaco-inputbox')) {
+                return true;
+            }
+            return false;
+        };
+
+        window.resolveClipboardCommandEditor = function (fallbackEd) {
+            var codeSvc = fallbackEd && fallbackEd._codeEditorService ? fallbackEd._codeEditorService : null;
+            var focusedEd = codeSvc && typeof codeSvc.getFocusedCodeEditor === 'function' ? codeSvc.getFocusedCodeEditor() : null;
+            if (focusedEd && !(typeof focusedEd.isDisposed === 'function' && focusedEd.isDisposed()) &&
+                typeof focusedEd.hasTextFocus === 'function' && focusedEd.hasTextFocus()) {
+                return focusedEd;
+            }
+            var lastCtxEd = window._exploreDbLastContextEditor || null;
+            if (lastCtxEd && typeof lastCtxEd.isDisposed === 'function' && lastCtxEd.isDisposed()) {
+                lastCtxEd = null;
+                window._exploreDbLastContextEditor = null;
+            }
+            if (lastCtxEd) return lastCtxEd;
+            if (focusedEd && !(typeof focusedEd.isDisposed === 'function' && focusedEd.isDisposed())) return focusedEd;
+            var activeEd = codeSvc && typeof codeSvc.getActiveCodeEditor === 'function' ? codeSvc.getActiveCodeEditor() : null;
+            if (activeEd && !(typeof activeEd.isDisposed === 'function' && activeEd.isDisposed())) return activeEd;
+            return fallbackEd || null;
+        };
+
+        window.pasteIntoMonacoEditor = async function (ed) {
+            if (!ed) return false;
+            try {
+                if (typeof ed.isDisposed === 'function' && ed.isDisposed()) return false;
+                if (typeof ed.hasModel === 'function' && !ed.hasModel()) return false;
+                if (window.isMonacoEditorReadOnly(ed)) return false;
+                if (typeof ed.hasTextFocus === 'function' && !ed.hasTextFocus() && typeof ed.focus === 'function') {
+                    ed.focus();
+                }
+                var text = await window.readClipboardText();
+                if (typeof text === 'string' && text.length > 0) {
+                    ed.trigger('keyboard', 'paste', { text: text });
+                    return true;
+                }
+            } catch (e) { }
+            return false;
+        };
+
+        window.attachEditorCommandClipboardFix = function (ed) {
+            try {
+                var cmdSvc = ed && ed._commandService ? ed._commandService : null;
+                if (!cmdSvc || cmdSvc._exploreDbClipboardPatched || typeof cmdSvc.executeCommand !== 'function') return;
+                cmdSvc._exploreDbClipboardPatched = true;
+                var origExecuteCommand = cmdSvc.executeCommand.bind(cmdSvc);
+                cmdSvc.executeCommand = function (commandId) {
+                    var args = Array.prototype.slice.call(arguments, 1);
+                    if (commandId === 'editor.action.clipboardPasteAction' ||
+                        commandId === 'editor.action.clipboardCopyAction' ||
+                        commandId === 'editor.action.clipboardCutAction') {
+                        var activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+                        if (!window.isExternalTextInputElement(activeEl)) {
+                            var targetEd = window.resolveClipboardCommandEditor(ed);
+                            if (targetEd) {
+                                if (commandId === 'editor.action.clipboardPasteAction') {
+                                    return window.pasteIntoMonacoEditor(targetEd);
+                                }
+                                if (typeof targetEd.hasTextFocus === 'function' && !targetEd.hasTextFocus() && typeof targetEd.focus === 'function') {
+                                    targetEd.focus();
+                                }
+                            }
+                        }
+                    }
+                    return origExecuteCommand.apply(cmdSvc, [commandId].concat(args));
+                };
+            } catch (e) { }
+        };
+
         window.applyGlobalEditorDefaults = function (ed) {
             if (!ed) return;
             try {
                 ed.updateOptions({ copyWithSyntaxHighlighting: window.editorCopyWithSyntaxHighlighting });
             } catch (e) { }
             try {
-                if (!ed.__exploreDbContextFocusAttached && typeof ed.onContextMenu === 'function') {
+                if (!ed.__exploreDbContextFocusAttached) {
                     ed.__exploreDbContextFocusAttached = true;
-                    ed.onContextMenu(function () {
-                        try {
-                            if (!ed.hasTextFocus()) {
-                                ed.focus();
+                    if (typeof ed.onContextMenu === 'function') {
+                        ed.onContextMenu(function () {
+                            try {
+                                window._exploreDbLastContextEditor = ed;
+                                if (typeof ed.hasTextFocus === 'function' && !ed.hasTextFocus() && typeof ed.focus === 'function') {
+                                    ed.focus();
+                                }
+                            } catch (e2) { }
+                        });
+                    }
+                    if (typeof ed.onDidFocusEditorText === 'function') {
+                        ed.onDidFocusEditorText(function () {
+                            window._exploreDbLastContextEditor = ed;
+                        });
+                    }
+                    if (typeof ed.onDidDispose === 'function') {
+                        ed.onDidDispose(function () {
+                            if (window._exploreDbLastContextEditor === ed) {
+                                window._exploreDbLastContextEditor = null;
                             }
-                        } catch (e2) { }
-                    });
+                        });
+                    }
                 }
             } catch (e) { }
+            window.attachEditorCommandClipboardFix(ed);
         };
 
         window.ensureGlobalMonacoDefaultsHooked = function () {
@@ -213,6 +325,29 @@
                 } catch (e) { }
             }
             return { handled: false, text: '' };
+        };
+
+        window.readClipboardText = async function () {
+            if (typeof window.readClipboardTextViaBridge === 'function') {
+                try {
+                    var bridgeRes = await window.readClipboardTextViaBridge();
+                    if (bridgeRes && bridgeRes.handled) return bridgeRes.text;
+                } catch (e) { }
+            }
+            var helper = typeof window.getExploreDbClipboardHelper === 'function' ? window.getExploreDbClipboardHelper() : null;
+            if (helper) {
+                try {
+                    var text = await helper.invokeMethodAsync('GetClipboardTextAsync');
+                    if (typeof text === 'string' && text.length > 0) return text;
+                } catch (e) { }
+            }
+            try {
+                if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
+                    var clipText = await navigator.clipboard.readText();
+                    if (clipText) return clipText;
+                }
+            } catch (e) { }
+            return '';
         };
 
         window.installClipboardBridgeShim = function () {
@@ -275,6 +410,7 @@
         };
 
         window.installClipboardBridgeShim();
+        window.ensureGlobalMonacoDefaultsHooked();
 
         // Global Bootstrap Tooltip Initializer - Bulletproof SPA Engine
         let currentTooltipTarget = null;
