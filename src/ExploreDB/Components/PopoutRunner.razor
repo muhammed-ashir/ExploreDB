@@ -1012,9 +1012,7 @@
                 columns = t.Columns.Select(c => c.Name).ToList(),
                 primaryKeys = t.Columns.Where(c => c.IsPrimaryKey).Select(c => c.Name).ToList(),
                 insertColumns = t.Columns.Where(c => !c.IsIdentity && !c.IsComputed).Select(c => c.Name).ToList(),
-                relations = t.OutgoingKeys.Select(k => new { fromCol = k.FromColumn, toTable = k.ToTable.ToLower(), toCol = k.ToColumn })
-                             .Concat(t.IncomingKeys.Select(k => new { fromCol = k.ToColumn, toTable = k.FromTable.ToLower(), toCol = k.FromColumn }))
-                             .ToList()
+                relations = SchemaService.BuildAutocompleteRelations(t.OutgoingKeys, t.IncomingKeys)
               }).ToList()
             : schema.Tables.Select(t => {
                 var parts = t.Replace("[", "").Replace("]", "").Split('.');
@@ -1031,8 +1029,25 @@
                 };
               }).ToList();
         var views = (SchemaService.Views != null && SchemaService.Views.Count > 0)
-            ? SchemaService.Views.Select(v => new { name = v.Name, fullName = v.FullName, columns = v.Columns.Select(c => c.Name).ToList() }).ToList()
-            : schema.Views.Select(v => new { name = v.Split('.').Last().Trim('[', ']'), fullName = v, columns = new List<string>() }).ToList();
+            ? (object)SchemaService.Views.Select(v => new {
+                name = v.Name,
+                schema = v.Schema,
+                fullName = v.FullName,
+                columns = v.Columns.Select(c => c.Name).ToList(),
+                relations = SchemaService.BuildAutocompleteRelations(v.OutgoingKeys, v.IncomingKeys)
+              }).ToList()
+            : schema.Views.Select(v => {
+                var parts = v.Replace("[", "").Replace("]", "").Split('.');
+                var s = parts.Length > 1 ? parts[0] : "dbo";
+                var n = parts.Length > 1 ? parts[1] : parts[0];
+                return new {
+                    name = n,
+                    schema = s,
+                    fullName = v,
+                    columns = new List<string>(),
+                    relations = new List<object>()
+                };
+              }).ToList();
         
         await JS.InvokeVoidAsync("updateSqlAutocompleteData", tables, views, null, null);
         await Task.Delay(1); 

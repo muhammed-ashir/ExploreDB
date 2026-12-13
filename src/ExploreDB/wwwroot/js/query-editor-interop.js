@@ -4865,8 +4865,9 @@ window.registerSqlAutocomplete = (tables, views, columns, sps, functions, dotNet
                 if (r && r.fromCol) keySet.add(r.fromCol.toLowerCase());
             });
         }
-        if (window.sqlTables) {
-            window.sqlTables.forEach(function(other) {
+        [window.sqlTables, window.sqlViews].forEach(function(collection) {
+            if (!collection) return;
+            collection.forEach(function(other) {
                 if (Array.isArray(other.relations)) {
                     other.relations.forEach(function(r) {
                         if (r && r.toCol && (tablesMatch(tableObj.fullName, r.toTable) || tablesMatch(tableObj.name, r.toTable) || (tableObj.targetFullName && tablesMatch(tableObj.targetFullName, r.toTable)))) {
@@ -4875,7 +4876,7 @@ window.registerSqlAutocomplete = (tables, views, columns, sps, functions, dotNet
                     });
                 }
             });
-        }
+        });
         return keySet;
     }
 
@@ -4891,8 +4892,9 @@ window.registerSqlAutocomplete = (tables, views, columns, sps, functions, dotNet
                     if (rel && rel.toTable) relatedSet.add(normalizeTableName(rel.toTable));
                 });
             }
-            if (window.sqlTables) {
-                window.sqlTables.forEach(function(other) {
+            [window.sqlTables, window.sqlViews].forEach(function(collection) {
+                if (!collection) return;
+                collection.forEach(function(other) {
                     if (Array.isArray(other.relations)) {
                         other.relations.forEach(function(rel) {
                             if (rel && (tablesMatch(tbl.fullName, rel.toTable) || tablesMatch(tbl.name, rel.toTable))) {
@@ -4902,7 +4904,7 @@ window.registerSqlAutocomplete = (tables, views, columns, sps, functions, dotNet
                         });
                     }
                 });
-            }
+            });
         });
         return relatedSet;
     }
@@ -5737,14 +5739,16 @@ window.registerSqlAutocomplete = (tables, views, columns, sps, functions, dotNet
                         detailText = 'View';
                     }
 
-                    var vFilterStr = v.name + " [" + v.name + "] " + v.fullName + (autoAlias && alias ? (" " + alias) : "");
+                    var vFilterStr = v.name + " [" + v.name + "] " + v.fullName + (v.schema ? (" " + v.schema + "." + v.name) : "") + (autoAlias && alias ? (" " + alias) : "");
+                    var isViewFkMatch = lastTableKeyword === 'join' && (fkRelatedTables.has(normalizeTableName(v.fullName)) || fkRelatedTables.has(normalizeTableName(v.name)));
+                    var viewSortPrefix = isViewFkMatch ? '0000_0_' : '0001_';
 
                     suggestions.push({
                         label: v.fullName,
                         kind: monaco.languages.CompletionItemKind.Class,
                         insertText: insText,
                         filterText: vFilterStr,
-                        sortText: isInsertContext ? ('0001_' + v.name + '_' + v.fullName) : ('0001_' + String(v.name.length).padStart(4, '0') + '_' + v.name + '_' + v.fullName),
+                        sortText: isInsertContext ? ('0001_' + v.name + '_' + v.fullName) : (viewSortPrefix + String(v.name.length).padStart(4, '0') + '_' + v.name + '_' + v.fullName),
                         range: replaceRange,
                         detail: detailText,
                         documentation: isInsertContext ? {

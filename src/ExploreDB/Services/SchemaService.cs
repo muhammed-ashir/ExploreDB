@@ -105,6 +105,16 @@ public class Relationship
 
 
 
+public sealed record RelationObjectInfo(
+    string Schema,
+    string Name,
+    string FullName,
+    bool IsView,
+    List<ColumnInfo> Columns,
+    List<Relationship> OutgoingKeys,
+    List<Relationship> IncomingKeys,
+    List<string> PrimaryKeyColumns);
+
 public class Dependency
 {
     public string Schema { get; set; } = string.Empty;
@@ -121,6 +131,9 @@ public class ViewInfo
     public string Name { get; set; } = string.Empty;
     public string FullName => $"[{Schema}].[{Name}]";
     public List<ColumnInfo> Columns { get; set; } = new();
+    // Logical (Virtual / UserDefined) relationships attached via VirtualRelationshipService
+    public List<Relationship> OutgoingKeys { get; set; } = new();
+    public List<Relationship> IncomingKeys { get; set; } = new();
     
     public List<Dependency> Parents { get; set; } = new(); // What I select from
     public List<Dependency> Children { get; set; } = new(); // What selects from me
@@ -937,52 +950,169 @@ public class SchemaService
 
     public event Action? OnRelationshipsUpdated;
 
-    public void ApplyVirtualRelationships(IEnumerable<Relationship> virtualRelationships)
+    public RelationObjectInfo? FindRelationObject(string? fullName)
     {
-        var tableDict = new Dictionary<string, TableInfo>(StringComparer.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(fullName)) return null;
+
+        string clean = fullName.Replace("[", "").Replace("]", "").Trim();
+
         foreach (var t in Tables)
         {
-            tableDict[t.FullName] = t;
-            var clean = t.FullName.Replace("[", "").Replace("]", "").Trim();
-            tableDict[clean] = t;
-            if (clean.Contains('.'))
+            if (string.Equals(t.FullName, fullName, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(t.FullName.Replace("[", "").Replace("]", "").Trim(), clean, StringComparison.OrdinalIgnoreCase))
             {
-                tableDict[clean.Substring(clean.LastIndexOf('.') + 1)] = t;
+                return ToRelationObjectInfo(t);
             }
         }
 
-        // Remove existing non-physical relationships first
+        foreach (var v in Views)
+        {
+            if (string.Equals(v.FullName, fullName, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(v.FullName.Replace("[", "").Replace("]", "").Trim(), clean, StringComparison.OrdinalIgnoreCase))
+            {
+                return ToRelationObjectInfo(v);
+            }
+        }
+
+        if (!clean.Contains('.'))
+        {
+            var matchedTable = Tables.FirstOrDefault(t => string.Equals(t.Name, clean, StringComparison.OrdinalIgnoreCase));
+            if (matchedTable != null) return ToRelationObjectInfo(matchedTable);
+
+            var matchedView = Views.FirstOrDefault(v => string.Equals(v.Name, clean, StringComparison.OrdinalIgnoreCase));
+            if (matchedView != null) return ToRelationObjectInfo(matchedView);
+        }
+
+        return null;
+    }
+
+    public List<RelationObjectInfo> GetAllRelationObjects()
+    {
+        var list = new List<RelationObjectInfo>(Tables.Count + Views.Count);
+        foreach (var t in Tables) list.Add(ToRelationObjectInfo(t));
+        foreach (var v in Views) list.Add(ToRelationObjectInfo(v));
+        return list;
+    }
+
+    public bool IsViewObject(string? fullName)
+        => FindRelationObject(fullName)?.IsView == true;
+
+    public static (string Schema, string Name) SplitSchemaAndName(string? fullName, SchemaService? schemaService = null)
+    {
+        if (string.IsNullOrWhiteSpace(fullName)) return (string.Empty, string.Empty);
+        var clean = fullName.Replace("[", "").Replace("]", "").Trim();
+        var parts = clean.Split('.');
+        if (parts.Length > 1)
+        {
+            return (parts[0], string.Join(".", parts.Skip(1)));
+        }
+        if (schemaService != null)
+        {
+            var matched = schemaService.FindRelationObject(fullName);
+            if (matched != null && !string.IsNullOrEmpty(matched.Schema))
+            {
+                return (matched.Schema, matched.Name);
+            }
+        }
+        return (string.Empty, clean);
+    }
+
+    public static string FormatObjectDisplay(string? fullName, SchemaService? schemaService = null)
+    {
+        var (schema, name) = SplitSchemaAndName(fullName, schemaService);
+        return !string.IsNullOrEmpty(schema) ? $"{schema}.{name}" : name;
+    }
+
+    public static List<object> BuildAutocompleteRelations(IReadOnlyList<Relationship> outgoingKeys, IReadOnlyList<Relationship> incomingKeys)
+    {
+        var list = new List<object>(outgoingKeys.Count + incomingKeys.Count);
+        foreach (var k in outgoingKeys)
+        {
+            list.Add(new { fromCol = k.FromColumn, toTable = k.ToTable.ToLower(), toCol = k.ToColumn });
+        }
+        foreach (var k in incomingKeys)
+        {
+            list.Add(new { fromCol = k.ToColumn, toTable = k.FromTable.ToLower(), toCol = k.FromColumn });
+        }
+        return list;
+    }
+
+    private static RelationObjectInfo ToRelationObjectInfo(TableInfo t)
+        => new(t.Schema, t.Name, t.FullName, false, t.Columns, t.OutgoingKeys, t.IncomingKeys, t.PrimaryKeyColumns);
+
+    private static RelationObjectInfo ToRelationObjectInfo(ViewInfo v)
+        => new(v.Schema, v.Name, v.FullName, true, v.Columns, v.OutgoingKeys, v.IncomingKeys, new List<string>());
+
+    public void ApplyVirtualRelationships(IEnumerable<Relationship> virtualRelationships)
+    {
+        var objectDict = new Dictionary<string, (bool IsView, List<Relationship> Outgoing, List<Relationship> Incoming)>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var t in Tables)
+        {
+            var entry = (false, t.OutgoingKeys, t.IncomingKeys);
+            objectDict.TryAdd(t.FullName, entry);
+            var clean = t.FullName.Replace("[", "").Replace("]", "").Trim();
+            objectDict.TryAdd(clean, entry);
+        }
+
+        foreach (var v in Views)
+        {
+            var entry = (true, v.OutgoingKeys, v.IncomingKeys);
+            objectDict.TryAdd(v.FullName, entry);
+            var clean = v.FullName.Replace("[", "").Replace("]", "").Trim();
+            objectDict.TryAdd(clean, entry);
+        }
+
+        // Bare-name fallback only when no full schema-qualified key collides
+        foreach (var t in Tables)
+            objectDict.TryAdd(t.Name, (false, t.OutgoingKeys, t.IncomingKeys));
+        foreach (var v in Views)
+            objectDict.TryAdd(v.Name, (true, v.OutgoingKeys, v.IncomingKeys));
+
+        // Remove existing non-physical relationships from both tables and views first
         foreach (var table in Tables)
         {
             table.OutgoingKeys.RemoveAll(r => r.Type != RelationshipType.Physical);
             table.IncomingKeys.RemoveAll(r => r.Type != RelationshipType.Physical);
         }
 
+        foreach (var view in Views)
+        {
+            view.OutgoingKeys.RemoveAll(r => r.Type != RelationshipType.Physical);
+            view.IncomingKeys.RemoveAll(r => r.Type != RelationshipType.Physical);
+        }
+
         foreach (var rel in virtualRelationships)
         {
+            if (string.IsNullOrWhiteSpace(rel.FromTable) || string.IsNullOrWhiteSpace(rel.ToTable))
+                continue;
+
             var cleanFrom = rel.FromTable.Replace("[", "").Replace("]", "").Trim();
             var cleanTo = rel.ToTable.Replace("[", "").Replace("]", "").Trim();
 
-            if ((tableDict.TryGetValue(rel.FromTable, out var parent) || tableDict.TryGetValue(cleanFrom, out parent)) &&
-                (tableDict.TryGetValue(rel.ToTable, out var reference) || tableDict.TryGetValue(cleanTo, out reference)))
+            if ((objectDict.TryGetValue(rel.FromTable, out var parent) || objectDict.TryGetValue(cleanFrom, out parent)) &&
+                (objectDict.TryGetValue(rel.ToTable, out var reference) || objectDict.TryGetValue(cleanTo, out reference)))
             {
-                // Disallow virtual relationship if this column already has a physical foreign key constraint
-                bool hasPhysicalFk = parent.OutgoingKeys.Any(k =>
-                    k.Type == RelationshipType.Physical &&
-                    string.Equals(k.FromColumn, rel.FromColumn, StringComparison.OrdinalIgnoreCase));
+                // Disallow virtual relationship if this column already has a physical foreign key constraint on a table
+                if (!parent.IsView)
+                {
+                    bool hasPhysicalFk = parent.Outgoing.Any(k =>
+                        k.Type == RelationshipType.Physical &&
+                        string.Equals(k.FromColumn, rel.FromColumn, StringComparison.OrdinalIgnoreCase));
 
-                if (hasPhysicalFk) continue;
+                    if (hasPhysicalFk) continue;
+                }
 
                 // Avoid duplicate if relationship already exists on the same columns
-                bool exists = parent.OutgoingKeys.Any(k =>
+                bool exists = parent.Outgoing.Any(k =>
                     string.Equals(k.ToTable.Replace("[", "").Replace("]", ""), cleanTo, StringComparison.OrdinalIgnoreCase) &&
                     string.Equals(k.FromColumn, rel.FromColumn, StringComparison.OrdinalIgnoreCase) &&
                     string.Equals(k.ToColumn, rel.ToColumn, StringComparison.OrdinalIgnoreCase));
 
                 if (!exists)
                 {
-                    parent.OutgoingKeys.Add(rel);
-                    reference.IncomingKeys.Add(rel);
+                    parent.Outgoing.Add(rel);
+                    reference.Incoming.Add(rel);
                 }
             }
         }
@@ -1804,9 +1934,7 @@ public class SchemaService
                     targetFullName = t.FullName,
                     columns = t.Columns.Select(c => c.Name).ToList(),
                     primaryKeys = t.Columns.Where(c => c.IsPrimaryKey).Select(c => c.Name).ToList(),
-                    relations = t.OutgoingKeys.Select(k => new { fromCol = k.FromColumn, toTable = k.ToTable.ToLower(), toCol = k.ToColumn })
-                                 .Concat(t.IncomingKeys.Select(k => new { fromCol = k.ToColumn, toTable = k.FromTable.ToLower(), toCol = k.FromColumn }))
-                                 .ToList()
+                    relations = BuildAutocompleteRelations(t.OutgoingKeys, t.IncomingKeys)
                 });
             }
             else if (resolved.View != null)
@@ -1819,7 +1947,8 @@ public class SchemaService
                     fullName = syn.FullName,
                     targetKind = "View",
                     targetFullName = v.FullName,
-                    columns = v.Columns.Select(c => c.Name).ToList()
+                    columns = v.Columns.Select(c => c.Name).ToList(),
+                    relations = BuildAutocompleteRelations(v.OutgoingKeys, v.IncomingKeys)
                 });
             }
             else if (resolved.Procedure != null)

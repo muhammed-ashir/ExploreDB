@@ -121,6 +121,15 @@ public sealed class PathfinderService
             };
         }
 
+        if (joinPlan.IsRootView || _schemaService.IsViewObject(joinPlan.RootTable))
+        {
+            return new PathfinderQueryResult
+            {
+                Sql = $"-- Cannot use view {FormatShortName(joinPlan.RootTable)} as UPDATE target. Select a base table instead.",
+                JoinPlan = joinPlan
+            };
+        }
+
         var newLine = Environment.NewLine;
         
         string setLines;
@@ -204,6 +213,15 @@ public sealed class PathfinderService
             return new PathfinderQueryResult
             {
                 Sql = $"-- Could not connect these tables automatically: {string.Join(", ", joinPlan.UnreachableTables.Select(FormatShortName))}.",
+                JoinPlan = joinPlan
+            };
+        }
+
+        if (joinPlan.IsRootView || _schemaService.IsViewObject(joinPlan.RootTable))
+        {
+            return new PathfinderQueryResult
+            {
+                Sql = $"-- Cannot use view {FormatShortName(joinPlan.RootTable)} as DELETE target. Select a base table instead.",
                 JoinPlan = joinPlan
             };
         }
@@ -312,7 +330,7 @@ public sealed class PathfinderService
         IReadOnlySet<string>? ignoredRoutingTables = null,
         IReadOnlySet<string>? ignoredRoutingEdges = null)
     {
-        if (_schemaService.Tables.Count == 0)
+        if (_schemaService.Tables.Count == 0 && _schemaService.Views.Count == 0)
         {
             return PathfinderJoinPlan.CreateError("Load a schema before generating joins.");
         }
@@ -322,23 +340,46 @@ public sealed class PathfinderService
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-        var resolvedRoot = !string.IsNullOrWhiteSpace(rootTable)
+        var resolvedRootInput = !string.IsNullOrWhiteSpace(rootTable)
             ? rootTable
             : targets.FirstOrDefault();
 
-        if (string.IsNullOrWhiteSpace(resolvedRoot))
+        if (string.IsNullOrWhiteSpace(resolvedRootInput))
         {
-            return PathfinderJoinPlan.CreateError("Select at least one table to generate a join path.");
+            return PathfinderJoinPlan.CreateError("Select at least one table or view to generate a join path.");
         }
 
-        if (!_schemaService.Tables.Any(table => string.Equals(table.FullName, resolvedRoot, StringComparison.OrdinalIgnoreCase)))
+        var rootObject = _schemaService.FindRelationObject(resolvedRootInput);
+        if (rootObject == null)
         {
-            return PathfinderJoinPlan.CreateError($"The root table {FormatShortName(resolvedRoot)} could not be found in the loaded schema.");
+            return PathfinderJoinPlan.CreateError($"The root object {FormatShortName(resolvedRootInput)} could not be found in the loaded schema.");
         }
+
+        var resolvedRoot = rootObject.FullName;
 
         targets = targets
+            .Select(t => _schemaService.FindRelationObject(t)?.FullName ?? t)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
             .Where(name => !string.Equals(name, resolvedRoot, StringComparison.OrdinalIgnoreCase))
             .ToList();
+
+        var viewNames = _schemaService.Views
+            .Select(v => v.FullName)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        // Treat Views as non-routing leaf nodes automatically so unrelated Tables never bridge through a View
+        HashSet<string>? effectiveIgnoredRouting = null;
+        if ((ignoredRoutingTables != null && ignoredRoutingTables.Count > 0) || viewNames.Count > 0)
+        {
+            effectiveIgnoredRouting = new HashSet<string>(viewNames, StringComparer.OrdinalIgnoreCase);
+            if (ignoredRoutingTables != null)
+            {
+                foreach (var ignored in ignoredRoutingTables)
+                {
+                    effectiveIgnoredRouting.Add(ignored);
+                }
+            }
+        }
 
         var adjacency = BuildGraph();
         if (!adjacency.ContainsKey(resolvedRoot))
@@ -364,7 +405,7 @@ public sealed class PathfinderService
 
         foreach (var target in targets)
         {
-            var path = FindShortestPath(adjacency, resolvedRoot, target, ignoredRoutingTables, ignoredRoutingEdges);
+            var path = FindShortestPath(adjacency, resolvedRoot, target, effectiveIgnoredRouting, ignoredRoutingEdges);
             if (path == null)
             {
                 unreachableTables.Add(target);
@@ -404,6 +445,7 @@ public sealed class PathfinderService
                     JoinType = edge.DefaultJoinType,
                     DefaultJoinType = edge.DefaultJoinType,
                     IsOneToMany = edge.IsOneToMany,
+                    IsView = viewNames.Contains(edge.TargetTable),
                     RelationshipType = edge.RelationshipType,
                     MatchReason = edge.MatchReason
                 });
@@ -421,13 +463,14 @@ public sealed class PathfinderService
 
         if (targets.Count > 0 && steps.Count == 0 && unreachableTables.Count == targets.Count)
         {
-            return PathfinderJoinPlan.CreateError($"Could not discover a join path from {FormatShortName(resolvedRoot)} to the selected tables.");
+            return PathfinderJoinPlan.CreateError($"Could not discover a join path from {FormatShortName(resolvedRoot)} to the selected objects.");
         }
 
         return new PathfinderJoinPlan
         {
             RootTable = resolvedRoot,
             RootAlias = actualRootAlias,
+            IsRootView = rootObject.IsView,
             Steps = steps,
             UnreachableTables = unreachableTables,
             HasOneToMany = steps.Any(step => step.IsOneToMany)
@@ -438,11 +481,11 @@ public sealed class PathfinderService
     {
         var graph = new Dictionary<string, List<GraphEdge>>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var table in _schemaService.Tables)
+        foreach (var schemaObj in _schemaService.GetAllRelationObjects())
         {
-            graph.TryAdd(table.FullName, new List<GraphEdge>());
+            graph.TryAdd(schemaObj.FullName, new List<GraphEdge>());
 
-            foreach (var relationship in table.OutgoingKeys)
+            foreach (var relationship in schemaObj.OutgoingKeys)
             {
                 graph.TryAdd(relationship.ToTable, new List<GraphEdge>());
 
@@ -665,6 +708,7 @@ public sealed class PathfinderJoinPlan
 {
     public string RootTable { get; init; } = string.Empty;
     public string RootAlias { get; init; } = "t0";
+    public bool IsRootView { get; init; }
     public List<PathfinderJoinStep> Steps { get; init; } = new();
     public List<string> UnreachableTables { get; init; } = new();
     public bool HasOneToMany { get; init; }
@@ -702,6 +746,7 @@ public sealed class PathfinderJoinStep
     public string JoinType { get; set; } = "INNER JOIN";
     public string DefaultJoinType { get; init; } = "INNER JOIN";
     public bool IsOneToMany { get; init; }
+    public bool IsView { get; init; }
     public bool IsSelectedTable { get; set; }
     public RelationshipType RelationshipType { get; set; } = RelationshipType.Physical;
     public string? MatchReason { get; set; }

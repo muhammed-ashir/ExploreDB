@@ -179,7 +179,11 @@ public class DataCleanupService
             // Fallback if permissions or query fails
         }
 
-        // 2. Populate from SchemaService.Tables
+        // 2. Populate from SchemaService.Tables (views stay excluded from data cleanup)
+        var tableNameSet = _schemaService.Tables
+            .Select(t => t.FullName)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
         foreach (var t in _schemaService.Tables)
         {
             rowEstimates.TryGetValue(t.FullName, out var rowCount);
@@ -190,8 +194,8 @@ public class DataCleanupService
                 TableName = t.Name,
                 EstimatedRows = rowCount,
                 IsSelected = true,
-                ReferencedParents = t.OutgoingKeys.Select(k => k.ToTable).Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
-                DependentChildren = t.IncomingKeys.Select(k => k.FromTable).Distinct(StringComparer.OrdinalIgnoreCase).ToList()
+                ReferencedParents = t.OutgoingKeys.Select(k => k.ToTable).Where(tableNameSet.Contains).Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
+                DependentChildren = t.IncomingKeys.Select(k => k.FromTable).Where(tableNameSet.Contains).Distinct(StringComparer.OrdinalIgnoreCase).ToList()
             };
 
             result.Add(item);

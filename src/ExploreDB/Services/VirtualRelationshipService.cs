@@ -112,13 +112,15 @@ public class VirtualRelationshipService
 
         _connectionService.OnConnectionChanged += HandleConnectionOrDatabaseChanged;
         _connectionService.OnDatabaseSwitched += HandleConnectionOrDatabaseChanged;
-        _schemaService.OnTablesLoaded += HandleTablesLoaded;
+        _schemaService.OnTablesLoaded += HandleSchemaObjectsLoaded;
+        _schemaService.OnViewsLoaded += HandleSchemaObjectsLoaded;
 
         if (!string.IsNullOrEmpty(_connectionService.ActiveServer) && !string.IsNullOrEmpty(_schemaService.ActiveDatabase))
         {
             LoadCurrentDatabaseEntries();
             DetectLookupTables();
-            if (_schemaService.AreTablesLoaded && _schemaService.Tables.Count > 0)
+            if ((_schemaService.AreTablesLoaded && _schemaService.Tables.Count > 0) ||
+                (_schemaService.AreViewsLoaded && _schemaService.Views.Count > 0))
             {
                 SyncActiveToSchema();
             }
@@ -141,7 +143,7 @@ public class VirtualRelationshipService
         SyncActiveToSchema();
     }
 
-    private void HandleTablesLoaded()
+    private void HandleSchemaObjectsLoaded()
     {
         if (!string.IsNullOrEmpty(_connectionService.ActiveServer) && !string.IsNullOrEmpty(_schemaService.ActiveDatabase))
         {
@@ -1221,11 +1223,7 @@ public class VirtualRelationshipService
     public void ConfirmLookupTable(string tableName)
     {
         var norm = NormalizeFullTableName(tableName);
-        var matchingTable = _schemaService.Tables?.FirstOrDefault(t => 
-            string.Equals(t.FullName, tableName, StringComparison.OrdinalIgnoreCase) || 
-            string.Equals(NormalizeFullTableName(t.FullName), norm, StringComparison.OrdinalIgnoreCase));
-
-        var fullKey = matchingTable?.FullName ?? tableName;
+        var fullKey = _schemaService.FindRelationObject(tableName)?.FullName ?? tableName;
         _confirmedNonRoutingTables.Add(fullKey);
         _dismissedLookupTables.Remove(fullKey);
         _suggestedLookupTables.RemoveAll(s => string.Equals(s.TableName, fullKey, StringComparison.OrdinalIgnoreCase) || string.Equals(NormalizeFullTableName(s.TableName), norm, StringComparison.OrdinalIgnoreCase));
@@ -1249,11 +1247,7 @@ public class VirtualRelationshipService
     public void DismissLookupTable(string tableName)
     {
         var norm = NormalizeFullTableName(tableName);
-        var matchingTable = _schemaService.Tables?.FirstOrDefault(t => 
-            string.Equals(t.FullName, tableName, StringComparison.OrdinalIgnoreCase) || 
-            string.Equals(NormalizeFullTableName(t.FullName), norm, StringComparison.OrdinalIgnoreCase));
-
-        var fullKey = matchingTable?.FullName ?? tableName;
+        var fullKey = _schemaService.FindRelationObject(tableName)?.FullName ?? tableName;
         _dismissedLookupTables.Add(fullKey);
         _confirmedNonRoutingTables.Remove(fullKey);
         _suggestedLookupTables.RemoveAll(s => string.Equals(s.TableName, fullKey, StringComparison.OrdinalIgnoreCase) || string.Equals(NormalizeFullTableName(s.TableName), norm, StringComparison.OrdinalIgnoreCase));
@@ -1265,11 +1259,7 @@ public class VirtualRelationshipService
     public void AddCustomNonRoutingTable(string tableName)
     {
         var norm = NormalizeFullTableName(tableName);
-        var matchingTable = _schemaService.Tables?.FirstOrDefault(t => 
-            string.Equals(t.FullName, tableName, StringComparison.OrdinalIgnoreCase) || 
-            string.Equals(NormalizeFullTableName(t.FullName), norm, StringComparison.OrdinalIgnoreCase));
-
-        var fullKey = matchingTable?.FullName ?? tableName;
+        var fullKey = _schemaService.FindRelationObject(tableName)?.FullName ?? tableName;
         _confirmedNonRoutingTables.Add(fullKey);
         _dismissedLookupTables.Remove(fullKey);
         _suggestedLookupTables.RemoveAll(s => string.Equals(s.TableName, fullKey, StringComparison.OrdinalIgnoreCase) || string.Equals(NormalizeFullTableName(s.TableName), norm, StringComparison.OrdinalIgnoreCase));
@@ -1425,7 +1415,9 @@ public class VirtualRelationshipService
         summary.ImportedNonRoutingTables = nonRouting;
         summary.ImportedDismissedLookupTables = dismissed;
 
-        var loadedTables = new HashSet<string>(_schemaService.Tables.Select(t => t.FullName), StringComparer.OrdinalIgnoreCase);
+        var loadedObjects = new HashSet<string>(
+            _schemaService.Tables.Select(t => t.FullName).Concat(_schemaService.Views.Select(v => v.FullName)),
+            StringComparer.OrdinalIgnoreCase);
 
         int matching = 0;
         int unmatched = 0;
@@ -1433,8 +1425,8 @@ public class VirtualRelationshipService
 
         foreach (var e in entries)
         {
-            bool fromOk = loadedTables.Contains(e.FromTable);
-            bool toOk = loadedTables.Contains(e.ToTable);
+            bool fromOk = loadedObjects.Contains(e.FromTable) || _schemaService.FindRelationObject(e.FromTable) != null;
+            bool toOk = loadedObjects.Contains(e.ToTable) || _schemaService.FindRelationObject(e.ToTable) != null;
             if (fromOk && toOk)
             {
                 matching++;
@@ -1452,7 +1444,7 @@ public class VirtualRelationshipService
 
         if (unmatched > 0)
         {
-            summary.Warnings.Add($"{unmatched} relationship(s) reference tables not in the current database ({string.Join(", ", unmatchedTables.Take(5))}{(unmatchedTables.Count > 5 ? "..." : "")}). They will still be preserved in the profile for other databases.");
+            summary.Warnings.Add($"{unmatched} relationship(s) reference tables or views not in the current database ({string.Join(", ", unmatchedTables.Take(5))}{(unmatchedTables.Count > 5 ? "..." : "")}). They will still be preserved in the profile for other databases.");
         }
 
         return summary;

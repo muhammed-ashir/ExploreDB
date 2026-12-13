@@ -647,8 +647,8 @@
         {
             if (schemaLookup.TryGetValue(item.FullName, out var schemaTable))
             {
-                var updatedParents = schemaTable.OutgoingKeys.Select(k => k.ToTable).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-                var updatedChildren = schemaTable.IncomingKeys.Select(k => k.FromTable).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                var updatedParents = schemaTable.OutgoingKeys.Select(k => k.ToTable).Where(schemaLookup.ContainsKey).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                var updatedChildren = schemaTable.IncomingKeys.Select(k => k.FromTable).Where(schemaLookup.ContainsKey).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
                 if (!item.ReferencedParents.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(updatedParents) ||
                     !item.DependentChildren.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(updatedChildren))

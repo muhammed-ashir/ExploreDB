@@ -400,6 +400,10 @@
                                                 {
                                                     <span class="text-muted fw-normal opacity-75">@fromSchema.</span>
                                                 }<span class="fw-bold text-info">@fromTable</span>
+                                                @if (SchemaService.IsViewObject(entry.FromTable))
+                                                {
+                                                    <span class="badge bg-info bg-opacity-25 text-info ms-1" style="font-size: 0.6rem;">VIEW</span>
+                                                }
                                                 <span class="text-muted">.</span>
                                                 <span class="badge bg-secondary bg-opacity-25 text-light font-monospace">@entry.FromColumn</span>
                                             </td>
@@ -409,6 +413,10 @@
                                                 {
                                                     <span class="text-muted fw-normal opacity-75">@toSchema.</span>
                                                 }<span class="fw-bold text-success">@toTable</span>
+                                                @if (SchemaService.IsViewObject(entry.ToTable))
+                                                {
+                                                    <span class="badge bg-info bg-opacity-25 text-info ms-1" style="font-size: 0.6rem;">VIEW</span>
+                                                }
                                                 <span class="text-muted">.</span>
                                                 <span class="badge bg-secondary bg-opacity-25 text-light font-monospace">@entry.ToColumn</span>
                                             </td>
@@ -682,7 +690,7 @@
                 {
                     <div class="p-3" style="max-width: 900px;">
                         <h6 class="fw-bold text-info mb-2">Create Custom Relationship</h6>
-                        <p class="text-muted small mb-4">Define a logical relationship between any two tables in the database to enable automatic connections across ExploreDB.</p>
+                        <p class="text-muted small mb-4">Define a logical relationship between any two tables or views in the database to enable automatic connections across ExploreDB.</p>
 
                         @if (!string.IsNullOrEmpty(CustomRelErrorMessage))
                         {
@@ -692,13 +700,13 @@
                         <div class="row g-3">
                             <!-- Source Table & Column -->
                             <div class="col-md-6">
-                                <!-- Source Table -->
-                                <label class="form-label small fw-bold text-muted mb-1">Source (Child / Foreign Key Table)</label>
+                                <!-- Source Table or View -->
+                                <label class="form-label small fw-bold text-muted mb-1">Source (Child / Foreign Key Table or View)</label>
                                 <div class="position-relative mb-3">
                                     <input class="form-control form-control-sm pe-4 text-truncate"
                                            @bind="CustomRelFromTableSearch"
                                            @bind:event="oninput"
-                                           placeholder="Search source table..."
+                                           placeholder="Search source table or view..."
                                            @onfocus="OpenFromTableDropdown"
                                            style="cursor: pointer; background-color: var(--app-input-bg); color: var(--app-input-text); border-color: var(--app-input-border);" />
 
@@ -707,9 +715,10 @@
                                         <div class="position-fixed top-0 start-0 w-100 h-100" style="z-index: 1070;" @onclick="CloseAllCustomDropdowns"></div>
                                         <div class="dropdown-menu show w-100 shadow-lg p-0 mt-1 custom-scrollbar-light" style="position: absolute; top: 100%; left: 0; z-index: 1080; max-height: 200px; overflow-y: auto; background-color: var(--app-dropdown-bg); border-color: var(--app-border);">
                                             @{
-                                                var filteredFromTables = SchemaService.Tables
+                                                var filteredFromTables = SchemaService.GetAllRelationObjects()
                                                     .Where(t => SchemaObjectSearchHelper.Matches(t.Name, t.Schema, CustomRelFromTableSearch, caseSensitive: false, matchWholeWord: false, exactMatch: false))
-                                                    .OrderBy(t => t.Name)
+                                                    .OrderBy(t => t.IsView)
+                                                    .ThenBy(t => t.Name)
                                                     .ToList();
                                             }
                                             @if (filteredFromTables.Any())
@@ -718,7 +727,7 @@
                                                     @foreach (var t in filteredFromTables)
                                                     {
                                                         var isSelected = t.FullName == CustomRelFromTable;
-                                                        <button type="button" class="list-group-item list-group-item-action border-0 py-2 px-3 small d-flex align-items-center"
+                                                        <button type="button" class="list-group-item list-group-item-action border-0 py-2 px-3 small d-flex align-items-center justify-content-between gap-2"
                                                                 style="border-bottom: 1px solid var(--app-border) !important; font-size: 0.85rem; background-color: @(isSelected ? "var(--app-accent)" : "transparent"); color: @(isSelected ? "#fff" : "var(--app-text)");"
                                                                 @onclick="() => SelectFromTable(t)">
                                                             <div class="text-truncate">
@@ -727,13 +736,17 @@
                                                                     <span class="text-muted fw-normal opacity-75">@t.Schema.</span>
                                                                 }<span class="fw-bold">@t.Name</span>
                                                             </div>
+                                                            @if (t.IsView)
+                                                            {
+                                                                <span class="badge bg-info bg-opacity-25 text-info border border-info border-opacity-25 flex-shrink-0" style="font-size: 0.62rem;">VIEW</span>
+                                                            }
                                                         </button>
                                                     }
                                                 </div>
                                             }
                                             else
                                             {
-                                                <div class="p-3 text-muted small text-center">No matching tables found.</div>
+                                                <div class="p-3 text-muted small text-center">No matching tables or views found.</div>
                                             }
                                         </div>
                                     }
@@ -755,7 +768,7 @@
                                     <input class="form-control form-control-sm pe-4 text-truncate"
                                            @bind="CustomRelFromColumnSearch"
                                            @bind:event="oninput"
-                                           placeholder="@(string.IsNullOrEmpty(CustomRelFromTable) ? "Select source table first..." : "Search source column...")"
+                                           placeholder="@(string.IsNullOrEmpty(CustomRelFromTable) ? "Select source table or view first..." : "Search source column...")"
                                            disabled="@(string.IsNullOrEmpty(CustomRelFromTable))"
                                            @onfocus="OpenFromColumnDropdown"
                                            style="cursor: @(string.IsNullOrEmpty(CustomRelFromTable) ? "not-allowed" : "pointer"); background-color: var(--app-input-bg); color: var(--app-input-text); border-color: var(--app-input-border);" />
@@ -765,7 +778,7 @@
                                         <div class="position-fixed top-0 start-0 w-100 h-100" style="z-index: 1070;" @onclick="CloseAllCustomDropdowns"></div>
                                         <div class="dropdown-menu show w-100 shadow-lg p-0 mt-1 custom-scrollbar-light" style="position: absolute; top: 100%; left: 0; z-index: 1080; max-height: 200px; overflow-y: auto; background-color: var(--app-dropdown-bg); border-color: var(--app-border);">
                                             @{
-                                                var fromTableObj = SchemaService.Tables.FirstOrDefault(t => t.FullName == CustomRelFromTable);
+                                                var fromTableObj = SchemaService.FindRelationObject(CustomRelFromTable);
                                                 var filteredFromCols = (fromTableObj?.Columns ?? Enumerable.Empty<ColumnInfo>())
                                                     .Where(c => string.IsNullOrWhiteSpace(CustomRelFromColumnSearch) ||
                                                                 c.Name.Contains(CustomRelFromColumnSearch, StringComparison.OrdinalIgnoreCase) ||
@@ -818,13 +831,13 @@
 
                             <!-- Target Table & Column -->
                             <div class="col-md-6">
-                                <!-- Target Table -->
-                                <label class="form-label small fw-bold text-muted mb-1">Target (Parent / Primary Key Table)</label>
+                                <!-- Target Table or View -->
+                                <label class="form-label small fw-bold text-muted mb-1">Target (Parent / Primary Key Table or View)</label>
                                 <div class="position-relative mb-3">
                                     <input class="form-control form-control-sm pe-4 text-truncate"
                                            @bind="CustomRelToTableSearch"
                                            @bind:event="oninput"
-                                           placeholder="Search target table..."
+                                           placeholder="Search target table or view..."
                                            @onfocus="OpenToTableDropdown"
                                            style="cursor: pointer; background-color: var(--app-input-bg); color: var(--app-input-text); border-color: var(--app-input-border);" />
 
@@ -833,9 +846,10 @@
                                         <div class="position-fixed top-0 start-0 w-100 h-100" style="z-index: 1070;" @onclick="CloseAllCustomDropdowns"></div>
                                         <div class="dropdown-menu show w-100 shadow-lg p-0 mt-1 custom-scrollbar-light" style="position: absolute; top: 100%; left: 0; z-index: 1080; max-height: 200px; overflow-y: auto; background-color: var(--app-dropdown-bg); border-color: var(--app-border);">
                                             @{
-                                                var filteredToTables = SchemaService.Tables
+                                                var filteredToTables = SchemaService.GetAllRelationObjects()
                                                     .Where(t => SchemaObjectSearchHelper.Matches(t.Name, t.Schema, CustomRelToTableSearch, caseSensitive: false, matchWholeWord: false, exactMatch: false))
-                                                    .OrderBy(t => t.Name)
+                                                    .OrderBy(t => t.IsView)
+                                                    .ThenBy(t => t.Name)
                                                     .ToList();
                                             }
                                             @if (filteredToTables.Any())
@@ -844,7 +858,7 @@
                                                     @foreach (var t in filteredToTables)
                                                     {
                                                         var isSelected = t.FullName == CustomRelToTable;
-                                                        <button type="button" class="list-group-item list-group-item-action border-0 py-2 px-3 small d-flex align-items-center"
+                                                        <button type="button" class="list-group-item list-group-item-action border-0 py-2 px-3 small d-flex align-items-center justify-content-between gap-2"
                                                                 style="border-bottom: 1px solid var(--app-border) !important; font-size: 0.85rem; background-color: @(isSelected ? "var(--app-accent)" : "transparent"); color: @(isSelected ? "#fff" : "var(--app-text)");"
                                                                 @onclick="() => SelectToTable(t)">
                                                             <div class="text-truncate">
@@ -857,13 +871,17 @@
                                                                     <span class="badge bg-success bg-opacity-25 text-success ms-2" style="font-size: 0.65rem;">PK: @t.PrimaryKeyColumns[0]</span>
                                                                 }
                                                             </div>
+                                                            @if (t.IsView)
+                                                            {
+                                                                <span class="badge bg-info bg-opacity-25 text-info border border-info border-opacity-25 flex-shrink-0" style="font-size: 0.62rem;">VIEW</span>
+                                                            }
                                                         </button>
                                                     }
                                                 </div>
                                             }
                                             else
                                             {
-                                                <div class="p-3 text-muted small text-center">No matching tables found.</div>
+                                                <div class="p-3 text-muted small text-center">No matching tables or views found.</div>
                                             }
                                         </div>
                                     }
@@ -885,7 +903,7 @@
                                     <input class="form-control form-control-sm pe-4 text-truncate"
                                            @bind="CustomRelToColumnSearch"
                                            @bind:event="oninput"
-                                           placeholder="@(string.IsNullOrEmpty(CustomRelToTable) ? "Select target table first..." : "Search target column...")"
+                                           placeholder="@(string.IsNullOrEmpty(CustomRelToTable) ? "Select target table or view first..." : "Search target column...")"
                                            disabled="@(string.IsNullOrEmpty(CustomRelToTable))"
                                            @onfocus="OpenToColumnDropdown"
                                            style="cursor: @(string.IsNullOrEmpty(CustomRelToTable) ? "not-allowed" : "pointer"); background-color: var(--app-input-bg); color: var(--app-input-text); border-color: var(--app-input-border);" />
@@ -895,7 +913,7 @@
                                         <div class="position-fixed top-0 start-0 w-100 h-100" style="z-index: 1070;" @onclick="CloseAllCustomDropdowns"></div>
                                         <div class="dropdown-menu show w-100 shadow-lg p-0 mt-1 custom-scrollbar-light" style="position: absolute; top: 100%; left: 0; z-index: 1080; max-height: 200px; overflow-y: auto; background-color: var(--app-dropdown-bg); border-color: var(--app-border);">
                                             @{
-                                                var toTableObj = SchemaService.Tables.FirstOrDefault(t => t.FullName == CustomRelToTable);
+                                                var toTableObj = SchemaService.FindRelationObject(CustomRelToTable);
                                                 var filteredToCols = (toTableObj?.Columns ?? Enumerable.Empty<ColumnInfo>())
                                                     .Where(c => string.IsNullOrWhiteSpace(CustomRelToColumnSearch) ||
                                                                 c.Name.Contains(CustomRelToColumnSearch, StringComparison.OrdinalIgnoreCase) ||
@@ -1036,6 +1054,10 @@
                                                 {
                                                     <span class="text-muted fw-normal opacity-75">@fromSchema.</span>
                                                 }<span class="fw-bold text-info">@fromTable</span>
+                                                @if (SchemaService.IsViewObject(entry.FromTable))
+                                                {
+                                                    <span class="badge bg-info bg-opacity-25 text-info ms-1" style="font-size: 0.6rem;">VIEW</span>
+                                                }
                                                 <span class="text-muted">.</span>
                                                 <span class="badge bg-secondary bg-opacity-25 text-light font-monospace">@entry.FromColumn</span>
                                             </td>
@@ -1045,6 +1067,10 @@
                                                 {
                                                     <span class="text-muted fw-normal opacity-75">@toSchema.</span>
                                                 }<span class="fw-bold text-success">@toTable</span>
+                                                @if (SchemaService.IsViewObject(entry.ToTable))
+                                                {
+                                                    <span class="badge bg-info bg-opacity-25 text-info ms-1" style="font-size: 0.6rem;">VIEW</span>
+                                                }
                                                 <span class="text-muted">.</span>
                                                 <span class="badge bg-secondary bg-opacity-25 text-light font-monospace">@entry.ToColumn</span>
                                             </td>
@@ -1456,6 +1482,7 @@
         VirtualRelationshipService.OnScanningStateChanged += HandleScanningStateChanged;
         VirtualRelationshipService.OnNonRoutingTablesChanged += HandleNonRoutingTablesChanged;
         SchemaService.OnTablesLoaded += HandleSchemaUpdated;
+        SchemaService.OnViewsLoaded += HandleSchemaUpdated;
         RefreshAvailableProfiles();
 
         // Ensure suggestions are available if tables are loaded
@@ -1791,12 +1818,9 @@
             return;
         }
 
-        var cleanFrom = CustomRelFromTable.Replace("[", "").Replace("]", "").Trim();
-        var fromTableInfo = SchemaService.Tables?.FirstOrDefault(t =>
-            string.Equals(t.FullName, CustomRelFromTable, StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(t.FullName.Replace("[", "").Replace("]", "").Trim(), cleanFrom, StringComparison.OrdinalIgnoreCase));
+        var fromTableInfo = SchemaService.FindRelationObject(CustomRelFromTable);
 
-        if (fromTableInfo != null && fromTableInfo.OutgoingKeys.Any(k =>
+        if (fromTableInfo != null && !fromTableInfo.IsView && fromTableInfo.OutgoingKeys.Any(k =>
             k.Type == RelationshipType.Physical &&
             string.Equals(k.FromColumn, CustomRelFromColumn, StringComparison.OrdinalIgnoreCase)))
         {
@@ -1871,7 +1895,7 @@
         IsToColumnDropdownOpen = false;
     }
 
-    private void SelectFromTable(TableInfo table)
+    private void SelectFromTable(RelationObjectInfo table)
     {
         CustomRelFromTable = table.FullName;
         CustomRelFromTableSearch = table.Name;
@@ -1901,7 +1925,7 @@
         CustomRelFromColumnSearch = "";
     }
 
-    private void SelectToTable(TableInfo table)
+    private void SelectToTable(RelationObjectInfo table)
     {
         CustomRelToTable = table.FullName;
         CustomRelToTableSearch = table.Name;
@@ -1997,32 +2021,10 @@
     }
 
     private static (string Schema, string Table) SplitSchemaAndTable(string fullName, SchemaService? schemaService = null)
-    {
-        if (string.IsNullOrWhiteSpace(fullName)) return (string.Empty, string.Empty);
-        var clean = fullName.Replace("[", "").Replace("]", "").Trim();
-        var parts = clean.Split('.');
-        if (parts.Length > 1)
-        {
-            return (parts[0], string.Join(".", parts.Skip(1)));
-        }
-        if (schemaService != null)
-        {
-            var matched = schemaService.Tables.FirstOrDefault(t =>
-                t.Name.Equals(clean, StringComparison.OrdinalIgnoreCase) ||
-                t.FullName.Equals(fullName, StringComparison.OrdinalIgnoreCase));
-            if (matched != null && !string.IsNullOrEmpty(matched.Schema))
-            {
-                return (matched.Schema, matched.Name);
-            }
-        }
-        return (string.Empty, clean);
-    }
+        => SchemaService.SplitSchemaAndName(fullName, schemaService);
 
     private static string FormatTableDisplay(string fullName, SchemaService? schemaService = null)
-    {
-        var (schema, table) = SplitSchemaAndTable(fullName, schemaService);
-        return !string.IsNullOrEmpty(schema) ? $"{schema}.{table}" : table;
-    }
+        => SchemaService.FormatObjectDisplay(fullName, schemaService);
 
     public void Dispose()
     {
@@ -2030,5 +2032,6 @@
         VirtualRelationshipService.OnScanningStateChanged -= HandleScanningStateChanged;
         VirtualRelationshipService.OnNonRoutingTablesChanged -= HandleNonRoutingTablesChanged;
         SchemaService.OnTablesLoaded -= HandleSchemaUpdated;
+        SchemaService.OnViewsLoaded -= HandleSchemaUpdated;
     }
 }

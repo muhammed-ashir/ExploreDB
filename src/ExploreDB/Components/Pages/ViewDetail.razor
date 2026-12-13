@@ -81,6 +81,12 @@
                 </a>
             </li>
             <li class="nav-item">
+                <a class="nav-link @(ActiveTab == "Relationships" ? "active bg-transparent border-secondary border-bottom-0 fw-bold" : "text-muted border-transparent")"
+                   @onclick='() => SetActiveTab("Relationships")' style="cursor:pointer; @(ActiveTab == "Relationships" ? "color: var(--app-text) !important;" : "")">
+                    Relationships
+                </a>
+            </li>
+            <li class="nav-item">
                 <a class="nav-link @(ActiveTab == "Dependencies" ? "active bg-transparent border-secondary border-bottom-0 fw-bold" : "text-muted border-transparent")"
                    @onclick='() => SetActiveTab("Dependencies")' style="cursor:pointer; @(ActiveTab == "Dependencies" ? "color: var(--app-text) !important;" : "")">
                     Dependencies
@@ -363,6 +369,155 @@
                                         </div>
                                     }
                                 </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            }
+            else if (ActiveTab == "Relationships")
+            {
+                <div class="accordion schema-accordion mt-1" id="viewRelationshipsAccordion">
+                    <div class="accordion-item glass-card mb-3 border-secondary">
+                        <h2 class="accordion-header" id="headingViewParents">
+                            <button class="accordion-button fw-bold" type="button" data-bs-toggle="collapse" data-bs-target="#collapseViewParents" aria-expanded="true" aria-controls="collapseViewParents">
+                                <div class="d-flex align-items-baseline gap-2">
+                                    <span>Parents (@View.OutgoingKeys.Count)</span>
+                                    <i class="bi bi-info-circle text-muted" data-bs-tooltip="true" data-bs-title="logical target tables or views referenced by this view" data-bs-placement="top" style="font-size: 0.85em;"></i>
+                                </div>
+                            </button>
+                        </h2>
+                        <div id="collapseViewParents" class="accordion-collapse collapse show" aria-labelledby="headingViewParents" data-bs-parent="#viewRelationshipsAccordion">
+                            <div class="accordion-body text-white">
+                                @if (View.OutgoingKeys.Count == 0)
+                                {
+                                    <div class="d-flex justify-content-center align-items-center bg-transparent rounded overflow-hidden position-relative" style="padding: 3rem 1rem; width: 100%; border: 1px solid #444;">
+                                        <div class="text-muted">No virtual parent relationships configured. You can add one in Virtual Relationships.</div>
+                                    </div>
+                                }
+                                else
+                                {
+                                    <div class="row g-3">
+                                        @foreach (var rel in View.OutgoingKeys)
+                                        {
+                                            var isGlow = _glowTarget != null && _glowTarget.Equals(rel.ToTable, StringComparison.OrdinalIgnoreCase);
+                                            var isTargetView = SchemaService.IsViewObject(rel.ToTable);
+                                            var (targetSchema, targetName) = SchemaService.SplitSchemaAndName(rel.ToTable, SchemaService);
+                                            <div class="col-12 col-md-6">
+                                                <a id="@($"item-{rel.ToTable.Replace("[", "").Replace("]", "")}")" href="@BuildObjectLink(rel.ToTable)" class="card text-decoration-none h-100 hover-scale transition-transform @(isGlow ? "glow-highlight" : "")" style="background-color: rgba(0, 0, 0, 0.2); border: 1px solid rgba(255, 255, 255, 0.1);"
+                                                   data-bs-tooltip="true" data-bs-html="true" data-bs-title="<b>Type:</b> @(isTargetView ? "View" : "Table")<br/><b>Name:</b> @targetName<br/><b>Schema:</b> @targetSchema.ToLower()<br/><b>Join:</b> ON @(View.Name).@(rel.FromColumn) = @(targetName).@(rel.ToColumn)" data-bs-placement="bottom">
+                                                    <div class="card-body py-3 px-4 d-flex align-items-center gap-3">
+                                                        <div class="@(isTargetView ? "text-success" : "text-primary") fw-bold fs-4 flex-shrink-0">
+                                                            <i class="bi @(isTargetView ? "bi-layout-text-window" : "bi-table")"></i>
+                                                        </div>
+                                                        <div class="overflow-hidden flex-grow-1" style="min-width: 0;">
+                                                            <div class="d-flex align-items-center gap-2">
+                                                                <span class="text-white fw-bold text-truncate" style="font-size: 0.95em;">@targetName</span>
+                                                                @if (isTargetView)
+                                                                {
+                                                                    <span class="badge bg-info bg-opacity-25 text-info border border-info border-opacity-25 flex-shrink-0" style="font-size: 0.62rem;">VIEW</span>
+                                                                }
+                                                            </div>
+                                                            <div class="text-muted mt-1 text-truncate font-monospace" style="font-size: 0.72em;">@rel.FromColumn &rarr; @rel.ToColumn</div>
+                                                        </div>
+                                                    </div>
+                                                </a>
+                                            </div>
+                                        }
+                                    </div>
+                                }
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="accordion-item glass-card mb-3 border-secondary">
+                        <h2 class="accordion-header" id="headingViewChildren">
+                            <button class="accordion-button fw-bold collapsed" type="button" data-bs-toggle="collapse" data-bs-target="#collapseViewChildren" aria-expanded="false" aria-controls="collapseViewChildren">
+                                <div class="d-flex align-items-baseline gap-2">
+                                    <span>Children (@View.IncomingKeys.Count)</span>
+                                    <i class="bi bi-info-circle text-muted" data-bs-tooltip="true" data-bs-title="tables or views that link to this view" data-bs-placement="top" style="font-size: 0.85em;"></i>
+                                </div>
+                            </button>
+                        </h2>
+                        <div id="collapseViewChildren" class="accordion-collapse collapse" aria-labelledby="headingViewChildren" data-bs-parent="#viewRelationshipsAccordion">
+                            <div class="accordion-body text-white">
+                                @if (View.IncomingKeys.Count == 0)
+                                {
+                                    <div class="d-flex justify-content-center align-items-center bg-transparent rounded overflow-hidden position-relative" style="padding: 3rem 1rem; width: 100%; border: 1px solid #444;">
+                                        <div class="text-muted">No child tables or views link to this view.</div>
+                                    </div>
+                                }
+                                else
+                                {
+                                    <div class="row g-3">
+                                        @foreach (var rel in View.IncomingKeys)
+                                        {
+                                            var isGlow = _glowTarget != null && _glowTarget.Equals(rel.FromTable, StringComparison.OrdinalIgnoreCase);
+                                            var isChildView = SchemaService.IsViewObject(rel.FromTable);
+                                            var (childSchema, childName) = SchemaService.SplitSchemaAndName(rel.FromTable, SchemaService);
+                                            <div class="col-12 col-md-6">
+                                                <a id="@($"item-{rel.FromTable.Replace("[", "").Replace("]", "")}")" href="@BuildObjectLink(rel.FromTable)" class="card text-decoration-none h-100 hover-scale transition-transform @(isGlow ? "glow-highlight" : "")" style="background-color: rgba(0, 0, 0, 0.2); border: 1px solid rgba(255, 255, 255, 0.1);"
+                                                   data-bs-tooltip="true" data-bs-html="true" data-bs-title="<b>Type:</b> @(isChildView ? "View" : "Table")<br/><b>Name:</b> @childName<br/><b>Schema:</b> @childSchema.ToLower()<br/><b>Join:</b> ON @(View.Name).@(rel.ToColumn) = @(childName).@(rel.FromColumn)" data-bs-placement="bottom">
+                                                    <div class="card-body py-3 px-4 d-flex align-items-center gap-3">
+                                                        <div class="@(isChildView ? "text-success" : "text-primary") fw-bold fs-4 flex-shrink-0">
+                                                            <i class="bi @(isChildView ? "bi-layout-text-window" : "bi-table")"></i>
+                                                        </div>
+                                                        <div class="overflow-hidden flex-grow-1" style="min-width: 0;">
+                                                            <div class="d-flex align-items-center gap-2">
+                                                                <span class="text-white fw-bold text-truncate" style="font-size: 0.95em;">@childName</span>
+                                                                @if (isChildView)
+                                                                {
+                                                                    <span class="badge bg-info bg-opacity-25 text-info border border-info border-opacity-25 flex-shrink-0" style="font-size: 0.62rem;">VIEW</span>
+                                                                }
+                                                            </div>
+                                                            <div class="text-muted mt-1 text-truncate font-monospace" style="font-size: 0.72em;">@rel.ToColumn &larr; @rel.FromColumn</div>
+                                                        </div>
+                                                    </div>
+                                                </a>
+                                            </div>
+                                        }
+                                    </div>
+                                }
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="accordion-item glass-card mb-3 border-secondary">
+                        <h2 class="accordion-header" id="headingViewTree">
+                            <button class="accordion-button collapsed fw-bold" type="button" data-bs-toggle="collapse" data-bs-target="#collapseViewTree" aria-expanded="false" aria-controls="collapseViewTree">
+                                <div class="d-flex align-items-baseline gap-2">
+                                    <span>Relationship Tree</span>
+                                    <i class="bi bi-info-circle text-muted" data-bs-tooltip="true" data-bs-title="recursive relationship tree" data-bs-placement="top" style="font-size: 0.85em;"></i>
+                                </div>
+                            </button>
+                        </h2>
+                        <div id="collapseViewTree" class="accordion-collapse collapse" aria-labelledby="headingViewTree" data-bs-parent="#viewRelationshipsAccordion">
+                            <div class="accordion-body text-white">
+                                @if (!View.OutgoingKeys.Any() && !View.IncomingKeys.Any())
+                                {
+                                    <div class="d-flex justify-content-center align-items-center bg-transparent rounded overflow-hidden position-relative" style="padding: 3rem 1rem; width: 100%; border: 1px solid #444;">
+                                        <div class="text-muted">No logical relationships to display.</div>
+                                    </div>
+                                }
+                                else
+                                {
+                                    var currentViewObj = SchemaService.FindRelationObject(View.FullName);
+                                    <div class="tree-root ms-2">
+                                        @if (currentViewObj != null && View.OutgoingKeys.Any())
+                                        {
+                                            <div class="fw-bold ms-2 mb-1 text-muted">Parents</div>
+                                            <div class="ms-2 mb-3">
+                                                @RenderRelUpstream(currentViewObj, new HashSet<string>())
+                                            </div>
+                                        }
+                                        @if (currentViewObj != null && View.IncomingKeys.Any())
+                                        {
+                                            <div class="fw-bold ms-2 mb-1 text-muted">Children</div>
+                                            <div class="ms-2">
+                                                @RenderRelDownstream(currentViewObj, new HashSet<string>())
+                                            </div>
+                                        }
+                                    </div>
+                                }
                             </div>
                         </div>
                     </div>
@@ -768,6 +923,20 @@
     protected override void OnInitialized()
     {
         _locationChangingRegistration = Navigation.RegisterLocationChangingHandler(OnLocationChanging);
+        SchemaService.OnRelationshipsUpdated += HandleRelationshipsUpdated;
+    }
+
+    private void HandleRelationshipsUpdated()
+    {
+        InvokeAsync(() =>
+        {
+            if (!string.IsNullOrEmpty(FullName))
+            {
+                var decoded = Uri.UnescapeDataString(FullName);
+                View = SchemaService.Views.FirstOrDefault(v => v.FullName.Equals(decoded, StringComparison.OrdinalIgnoreCase)) ?? View;
+            }
+            StateHasChanged();
+        });
     }
 
     private ValueTask OnLocationChanging(LocationChangingContext context)
@@ -794,6 +963,7 @@
 
     public void Dispose()
     {
+        SchemaService.OnRelationshipsUpdated -= HandleRelationshipsUpdated;
         _locationChangingRegistration?.Dispose();
     }
 
@@ -911,6 +1081,76 @@
         SelectCopied = false;
         StateHasChanged();
     }
+
+    private RenderFragment RenderRelUpstream(RelationObjectInfo currentObj, HashSet<string> path) => __builder =>
+    {
+        var nextPath = new HashSet<string>(path) { currentObj.FullName };
+        if (!currentObj.OutgoingKeys.Any()) return;
+
+        <ul class="sql-tree">
+            @foreach (var rel in currentObj.OutgoingKeys)
+            {
+                var parentObj = SchemaService.FindRelationObject(rel.ToTable);
+                if (parentObj == null) continue;
+
+                bool isCycle = path.Contains(parentObj.FullName);
+
+                <li>
+                    <a href="@BuildObjectLink(parentObj.FullName)" class="text-decoration-none"
+                       data-bs-tooltip="true" data-bs-html="true" data-bs-title="<b>Type:</b> @(parentObj.IsView ? "View" : "Table")<br/><b>Name:</b> @parentObj.Name<br/><b>Schema:</b> @parentObj.Schema.ToLower()<br/><b>Join:</b> ON @(GetShortName(currentObj.Name)).@(rel.FromColumn) = @(GetShortName(parentObj.Name)).@(rel.ToColumn)" data-bs-placement="right">
+                        <span style="color: #00e676; font-weight: bold;">@GetShortName(parentObj.Name)</span>
+                        @if (parentObj.IsView)
+                        {
+                            <span class="badge bg-info bg-opacity-25 text-info border border-info border-opacity-25 ms-1" style="font-size: 0.6rem;">VIEW</span>
+                        }
+                    </a>
+                    @if (isCycle)
+                    {
+                        <span class="text-danger ms-2 small">[Cycle detected]</span>
+                    }
+                    else
+                    {
+                        @RenderRelUpstream(parentObj, nextPath)
+                    }
+                </li>
+            }
+        </ul>
+    };
+
+    private RenderFragment RenderRelDownstream(RelationObjectInfo currentObj, HashSet<string> path) => __builder =>
+    {
+        var nextPath = new HashSet<string>(path) { currentObj.FullName };
+        if (!currentObj.IncomingKeys.Any()) return;
+
+        <ul class="sql-tree">
+            @foreach (var rel in currentObj.IncomingKeys)
+            {
+                var childObj = SchemaService.FindRelationObject(rel.FromTable);
+                if (childObj == null) continue;
+
+                bool isCycle = path.Contains(childObj.FullName);
+
+                <li>
+                    <a href="@BuildObjectLink(childObj.FullName)" class="text-decoration-none"
+                       data-bs-tooltip="true" data-bs-html="true" data-bs-title="<b>Type:</b> @(childObj.IsView ? "View" : "Table")<br/><b>Name:</b> @childObj.Name<br/><b>Schema:</b> @childObj.Schema.ToLower()<br/><b>Join:</b> ON @(GetShortName(currentObj.Name)).@(rel.ToColumn) = @(GetShortName(childObj.Name)).@(rel.FromColumn)" data-bs-placement="right">
+                        <span style="color: #ff9800; font-weight: bold;">@GetShortName(childObj.Name)</span>
+                        @if (childObj.IsView)
+                        {
+                            <span class="badge bg-info bg-opacity-25 text-info border border-info border-opacity-25 ms-1" style="font-size: 0.6rem;">VIEW</span>
+                        }
+                    </a>
+                    @if (isCycle)
+                    {
+                        <span class="text-danger ms-2 small">[Cycle detected]</span>
+                    }
+                    else
+                    {
+                        @RenderRelDownstream(childObj, nextPath)
+                    }
+                </li>
+            }
+        </ul>
+    };
 }
 
 

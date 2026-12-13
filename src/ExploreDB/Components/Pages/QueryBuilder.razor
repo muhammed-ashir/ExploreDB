@@ -207,7 +207,7 @@ else
                                         </div>
                                     </div>
                                     <hr class="mt-1 mb-2 opacity-50" style="border-color: var(--app-border);"/>
-                                    <label class="small text-info fw-bold mb-1">Filter Tables (To JOIN)</label>
+                                    <label class="small text-info fw-bold mb-1">Filter Tables & Views (To JOIN)</label>
                                 }
                                 <div class="col-12 d-flex flex-column gap-2 position-relative">
                                     <div class="input-group input-group-sm shadow-sm">
@@ -241,13 +241,19 @@ else
                                     <div class="d-flex align-items-center px-1">
                                         <div class="form-check form-check-inline mb-0">
                                             <input class="form-check-input cursor-pointer" style="border-color: var(--app-input-border);" type="checkbox" id="searchTable" 
-                                                   checked="@(SearchFilter == "All" || SearchFilter == "Table")" 
+                                                   checked="@_searchInTables" 
                                                    @onchange='(e) => ToggleSearchFilter("Table", (bool)(e.Value ?? false))'>
                                             <label class="form-check-label small cursor-pointer user-select-none" style="color: var(--app-text);" for="searchTable">Table</label>
                                         </div>
                                         <div class="form-check form-check-inline mb-0">
+                                            <input class="form-check-input cursor-pointer" style="border-color: var(--app-input-border);" type="checkbox" id="searchView" 
+                                                   checked="@_searchInViews" 
+                                                   @onchange='(e) => ToggleSearchFilter("View", (bool)(e.Value ?? false))'>
+                                            <label class="form-check-label small cursor-pointer user-select-none" style="color: var(--app-text);" for="searchView">View</label>
+                                        </div>
+                                        <div class="form-check form-check-inline mb-0">
                                             <input class="form-check-input cursor-pointer" style="border-color: var(--app-input-border);" type="checkbox" id="searchColumn" 
-                                                   checked="@(SearchFilter == "All" || SearchFilter == "Column")" 
+                                                   checked="@_searchInColumns" 
                                                    @onchange='(e) => ToggleSearchFilter("Column", (bool)(e.Value ?? false))'>
                                             <label class="form-check-label small cursor-pointer user-select-none" style="color: var(--app-text);" for="searchColumn">Column</label>
                                         </div>
@@ -256,14 +262,14 @@ else
                             </div>
                         </div>
 
-                        <!-- Available Tables list -->
+                        <!-- Available Tables & Views list -->
                         <div style="overflow-y: auto; overflow-x: hidden; flex: 1; min-height: 0;">
                             <div class="accordion accordion-flush compact-accordion" id="availableTablesAccordion">
-                            @if (SchemaService.Tables.Count == 0)
+                            @if (SchemaService.Tables.Count == 0 && SchemaService.Views.Count == 0)
                             {
                                 <div class="p-3 text-center text-muted">Connect to a database to start.</div>
                             }
-                            else if (FilteredTableResults.Count == 0 && !string.IsNullOrWhiteSpace(SearchCol))
+                            else if (FilteredTableResults.Count == 0 && (!string.IsNullOrWhiteSpace(SearchCol) || (!_searchInTables && !_searchInViews)))
                             {
                                 <div class="p-4 text-center">
                                     <div class="text-muted mb-2"><i class="bi bi-search fs-3"></i></div>
@@ -273,13 +279,13 @@ else
                             }
                             else
                             {
-                                @if (FilteredTableResults.Count == 0 && SchemaService.Tables.Count > 0 && string.IsNullOrWhiteSpace(SearchCol))
+                                @if (FilteredTableResults.Count == 0 && (SchemaService.Tables.Count > 0 || SchemaService.Views.Count > 0) && string.IsNullOrWhiteSpace(SearchCol) && (_searchInTables || _searchInViews))
                                 {
                                     UpdateFilteredResults();
                                 }
                                 @foreach (var result in FilteredTableResults)
                                 {
-                                    var table = result.Table;
+                                    var table = result.Object;
                                     var matchingColumns = result.MatchingColumns;
                                     var tableId = result.TableId;
                                     <div class="accordion-item bg-transparent" @key="table.FullName" style="border-bottom: 1px solid var(--app-border) !important;">
@@ -301,13 +307,19 @@ else
                                                         aria-expanded="false" 
                                                         aria-controls="collapse_@tableId"
                                                         style="font-size: 0.75rem; min-height: 28px; padding-top: 0.35rem !important; padding-bottom: 0.35rem !important; flex: 1; min-width: 0;"
-                                                        data-bs-tooltip="true" data-bs-html="true" data-bs-title="<b>Type:</b> Table<br/><b>Name:</b> @table.Name<br/><b>Schema:</b> @table.Schema.ToLower()" data-bs-placement="bottom">
-                                                    <span class="text-truncate text-start flex-grow-1 pe-2" style="min-width: 0;">
-                                                        @if (!string.IsNullOrEmpty(table.Schema))
+                                                        data-bs-tooltip="true" data-bs-html="true" data-bs-title="@GetTooltipHtml(table.FullName)" data-bs-placement="bottom">
+                                                    <span class="d-flex align-items-center text-start flex-grow-1 pe-2 overflow-hidden" style="min-width: 0;">
+                                                        <span class="text-truncate" style="min-width: 0;">
+                                                            @if (!string.IsNullOrEmpty(table.Schema))
+                                                            {
+                                                                <span class="text-muted fw-normal opacity-75" style="color: var(--app-text-muted) !important;">@table.Schema.</span>
+                                                            }
+                                                            <span class="table-title-text fw-bold">@table.Name</span>
+                                                        </span>
+                                                        @if (table.IsView)
                                                         {
-                                                            <span class="text-muted fw-normal opacity-75" style="color: var(--app-text-muted) !important;">@table.Schema.</span>
+                                                            <span class="badge bg-info bg-opacity-25 text-info border border-info border-opacity-25 ms-2 flex-shrink-0" style="font-size: 0.58rem; padding: 1px 5px; letter-spacing: 0.4px;">VIEW</span>
                                                         }
-                                                        <span class="table-title-text fw-bold">@table.Name</span>
                                                     </span>
                                                 </button>
                                             </div>
@@ -363,14 +375,20 @@ else
                                         
                                         <div class="p-2 mb-2 rounded" style="background-color: var(--app-surface-secondary); border: 1px solid var(--app-border) !important;">
                                             <div class="d-flex justify-content-between align-items-center mb-3 pb-2 border-bottom" style="border-color: var(--app-border) !important;">
-                                                <div class="fw-bold text-truncate cursor-pointer" style="font-size: 0.85rem; color: var(--app-text);" 
-                                                     data-bs-tooltip="true" data-bs-html="true" data-bs-title="<b>Type:</b> Table<br/><b>Name:</b> @tableName<br/><b>Schema:</b> @schemaName.ToLower()" data-bs-placement="bottom"
+                                                <div class="fw-bold text-truncate cursor-pointer d-flex align-items-center" style="font-size: 0.85rem; color: var(--app-text); min-width: 0;" 
+                                                     data-bs-tooltip="true" data-bs-html="true" data-bs-title="@GetTooltipHtml(table)" data-bs-placement="bottom"
                                                      @onclick="() => NavigateToDetails(table)">
-                                                    @if (!string.IsNullOrEmpty(schemaName))
+                                                    <span class="text-truncate">
+                                                        @if (!string.IsNullOrEmpty(schemaName))
+                                                        {
+                                                            <span class="text-muted fw-normal opacity-75" style="color: var(--app-text-muted) !important;">@schemaName.</span>
+                                                        }
+                                                        <span>@tableName</span>
+                                                    </span>
+                                                    @if (SchemaService.IsViewObject(table))
                                                     {
-                                                        <span class="text-muted fw-normal opacity-75" style="color: var(--app-text-muted) !important;">@schemaName.</span>
+                                                        <span class="badge bg-info bg-opacity-25 text-info border border-info border-opacity-25 ms-2 flex-shrink-0" style="font-size: 0.6rem; padding: 1px 5px;">VIEW</span>
                                                     }
-                                                    <span>@tableName</span>
                                                 </div>
                                                 <div class="d-flex gap-1 flex-shrink-0 align-items-center">
                                                     <button class="btn btn-sm btn-link text-secondary p-0" style="text-decoration: none; @(isFirst ? "cursor: not-allowed; pointer-events: auto;" : "")" title="@(isFirst ? "Cannot move up - already at the top" : "Move Up")" disabled="@isFirst" @onclick="() => MoveTable(table, -1)"><i class="bi bi-arrow-up-short fs-5"></i></button>
@@ -593,6 +611,10 @@ else
                                              <div class="btn-group btn-group-sm shadow-sm">
                                                  <span class="btn btn-sm py-1 fw-bold cursor-pointer text-truncate d-inline-block align-middle join-path-badge" style="max-width: 300px;" data-bs-tooltip="true" data-bs-html="true" data-bs-title="@GetTooltipHtml(LastJoinPlan.RootTable)" data-bs-placement="bottom" @onclick="() => NavigateToDetails(LastJoinPlan.RootTable)">
                                                      @LastJoinPlan.RootTable.Split('.').Last().Replace("[", "").Replace("]", "")
+                                                     @if (LastJoinPlan.IsRootView)
+                                                     {
+                                                         <span class="badge bg-info bg-opacity-25 text-info ms-1 px-1 py-0" style="font-size: 0.6rem; vertical-align: middle;">VIEW</span>
+                                                     }
                                                  </span>
                                              </div>
                                              @foreach (var step in LastJoinPlan.Steps)
@@ -602,6 +624,10 @@ else
                                                  <div class="btn-group btn-group-sm shadow-sm @(!step.IsSelectedTable ? "dropdown" : "")">
                                                      <span class="btn btn-sm py-1 fw-bold cursor-pointer text-truncate d-inline-block align-middle join-path-badge" style="max-width: 300px;" data-bs-tooltip="true" data-bs-html="true" data-bs-title="@GetTooltipHtml(step.FullName)" data-bs-placement="bottom" @onclick="() => NavigateToDetails(step.FullName)">
                                                          @step.FullName.Split('.').Last().Replace("[", "").Replace("]", "")
+                                                         @if (step.IsView)
+                                                         {
+                                                             <span class="badge bg-info bg-opacity-25 text-info ms-1 px-1 py-0" style="font-size: 0.6rem; vertical-align: middle;">VIEW</span>
+                                                         }
                                                          @if (step.RelationshipType == RelationshipType.Inferred)
                                                          {
                                                              <span class="badge bg-info text-dark ms-1 px-1 py-0" style="font-size: 0.62rem; vertical-align: middle;" title="@(step.MatchReason ?? "Inferred relationship")">~Inferred</span>
@@ -1267,6 +1293,10 @@ else
                                                     {
                                                         <span class="text-muted fw-normal opacity-75">@fromSchema.</span>
                                                     }<span class="fw-bold text-info">@fromTable</span>
+                                                    @if (SchemaService.IsViewObject(entry.FromTable))
+                                                    {
+                                                        <span class="badge bg-info bg-opacity-25 text-info ms-1" style="font-size: 0.6rem;">VIEW</span>
+                                                    }
                                                     <span class="text-muted">.</span>
                                                     <span class="badge bg-secondary bg-opacity-25 text-light font-monospace">@entry.FromColumn</span>
                                                 </td>
@@ -1276,6 +1306,10 @@ else
                                                     {
                                                         <span class="text-muted fw-normal opacity-75">@toSchema.</span>
                                                     }<span class="fw-bold text-success">@toTable</span>
+                                                    @if (SchemaService.IsViewObject(entry.ToTable))
+                                                    {
+                                                        <span class="badge bg-info bg-opacity-25 text-info ms-1" style="font-size: 0.6rem;">VIEW</span>
+                                                    }
                                                     <span class="text-muted">.</span>
                                                     <span class="badge bg-secondary bg-opacity-25 text-light font-monospace">@entry.ToColumn</span>
                                                 </td>
@@ -1583,13 +1617,13 @@ else
                             <div class="row g-3">
                                 <!-- Source Table & Column -->
                                 <div class="col-md-6">
-                                    <!-- Source Table -->
-                                    <label class="form-label small fw-bold text-muted mb-1">Source (Child / Foreign Key Table)</label>
+                                    <!-- Source Table or View -->
+                                    <label class="form-label small fw-bold text-muted mb-1">Source (Child / Foreign Key Table or View)</label>
                                     <div class="position-relative mb-3">
                                         <input class="form-control form-control-sm pe-4 text-truncate"
                                                @bind="CustomRelFromTableSearch"
                                                @bind:event="oninput"
-                                               placeholder="Search source table..."
+                                               placeholder="Search source table or view..."
                                                @onfocus="OpenFromTableDropdown"
                                                @onkeydown="HandleFromTableKeyDown"
                                                style="cursor: pointer; background-color: var(--app-input-bg); color: var(--app-input-text); border-color: var(--app-input-border);" />
@@ -1599,9 +1633,10 @@ else
                                             <div class="position-fixed top-0 start-0 w-100 h-100" style="z-index: 1070;" @onclick="CloseAllCustomDropdowns"></div>
                                             <div class="dropdown-menu show w-100 shadow-lg p-0 mt-1 custom-scrollbar-light custom-scrollbar-solid-track" style="position: absolute; top: 100%; left: 0; z-index: 1080; max-height: 200px; overflow-y: auto; overscroll-behavior: contain; background-color: var(--app-dropdown-bg); border-color: var(--app-border);">
                                                 @{
-                                                    var filteredFromTables = SchemaService.Tables
+                                                    var filteredFromTables = SchemaService.GetAllRelationObjects()
                                                         .Where(t => SchemaObjectSearchHelper.Matches(t.Name, t.Schema, CustomRelFromTableSearch, caseSensitive: false, matchWholeWord: false, exactMatch: false))
-                                                        .OrderBy(t => t.Name)
+                                                        .OrderBy(t => t.IsView)
+                                                        .ThenBy(t => t.Name)
                                                         .ToList();
                                                 }
                                                 @if (filteredFromTables.Any())
@@ -1610,7 +1645,7 @@ else
                                                         @foreach (var t in filteredFromTables)
                                                         {
                                                             var isSelected = t.FullName == CustomRelFromTable;
-                                                             <button type="button" class="list-group-item list-group-item-action border-0 py-2 px-3 small d-flex align-items-center"
+                                                             <button type="button" class="list-group-item list-group-item-action border-0 py-2 px-3 small d-flex align-items-center justify-content-between gap-2"
                                                                     style="border-bottom: 1px solid var(--app-border) !important; font-size: 0.85rem; background-color: @(isSelected ? "var(--app-accent)" : "transparent"); color: @(isSelected ? "#fff" : "var(--app-text)");"
                                                                     @onclick="() => SelectFromTable(t)">
                                                                 <div class="text-truncate">
@@ -1619,13 +1654,17 @@ else
                                                                         <span class="text-muted fw-normal opacity-75">@t.Schema.</span>
                                                                     }<span class="fw-bold">@t.Name</span>
                                                                 </div>
+                                                                @if (t.IsView)
+                                                                {
+                                                                    <span class="badge bg-info bg-opacity-25 text-info border border-info border-opacity-25 flex-shrink-0" style="font-size: 0.62rem;">VIEW</span>
+                                                                }
                                                             </button>
                                                         }
                                                     </div>
                                                 }
                                                 else
                                                 {
-                                                    <div class="p-3 text-muted small text-center">No matching tables found.</div>
+                                                    <div class="p-3 text-muted small text-center">No matching tables or views found.</div>
                                                 }
                                             </div>
                                         }
@@ -1647,7 +1686,7 @@ else
                                         <input class="form-control form-control-sm pe-4 text-truncate"
                                                @bind="CustomRelFromColumnSearch"
                                                @bind:event="oninput"
-                                               placeholder="@(string.IsNullOrEmpty(CustomRelFromTable) ? "Select source table first..." : "Search source column...")"
+                                               placeholder="@(string.IsNullOrEmpty(CustomRelFromTable) ? "Select source table or view first..." : "Search source column...")"
                                                disabled="@(string.IsNullOrEmpty(CustomRelFromTable))"
                                                @onfocus="OpenFromColumnDropdown"
                                                @onkeydown="HandleFromColumnKeyDown"
@@ -1658,7 +1697,7 @@ else
                                             <div class="position-fixed top-0 start-0 w-100 h-100" style="z-index: 1070;" @onclick="CloseAllCustomDropdowns"></div>
                                             <div class="dropdown-menu show w-100 shadow-lg p-0 mt-1 custom-scrollbar-light custom-scrollbar-solid-track" style="position: absolute; top: 100%; left: 0; z-index: 1080; max-height: 200px; overflow-y: auto; overscroll-behavior: contain; background-color: var(--app-dropdown-bg); border-color: var(--app-border);">
                                                 @{
-                                                    var fromTableObj = SchemaService.Tables.FirstOrDefault(t => t.FullName == CustomRelFromTable);
+                                                    var fromTableObj = SchemaService.FindRelationObject(CustomRelFromTable);
                                                     var filteredFromCols = (fromTableObj?.Columns ?? Enumerable.Empty<ColumnInfo>())
                                                         .Where(c => string.IsNullOrWhiteSpace(CustomRelFromColumnSearch) ||
                                                                     c.Name.Contains(CustomRelFromColumnSearch, StringComparison.OrdinalIgnoreCase) ||
@@ -1707,13 +1746,13 @@ else
 
                                 <!-- Target Table & Column -->
                                 <div class="col-md-6">
-                                    <!-- Target Table -->
-                                    <label class="form-label small fw-bold text-muted mb-1">Target (Parent / Referenced Table)</label>
+                                    <!-- Target Table or View -->
+                                    <label class="form-label small fw-bold text-muted mb-1">Target (Parent / Referenced Table or View)</label>
                                     <div class="position-relative mb-3">
                                         <input class="form-control form-control-sm pe-4 text-truncate"
                                                @bind="CustomRelToTableSearch"
                                                @bind:event="oninput"
-                                               placeholder="Search target table..."
+                                               placeholder="Search target table or view..."
                                                @onfocus="OpenToTableDropdown"
                                                @onkeydown="HandleToTableKeyDown"
                                                style="cursor: pointer; background-color: var(--app-input-bg); color: var(--app-input-text); border-color: var(--app-input-border);" />
@@ -1723,9 +1762,10 @@ else
                                             <div class="position-fixed top-0 start-0 w-100 h-100" style="z-index: 1070;" @onclick="CloseAllCustomDropdowns"></div>
                                             <div class="dropdown-menu show w-100 shadow-lg p-0 mt-1 custom-scrollbar-light custom-scrollbar-solid-track" style="position: absolute; top: 100%; left: 0; z-index: 1080; max-height: 200px; overflow-y: auto; overscroll-behavior: contain; background-color: var(--app-dropdown-bg); border-color: var(--app-border);">
                                                 @{
-                                                    var filteredToTables = SchemaService.Tables
+                                                    var filteredToTables = SchemaService.GetAllRelationObjects()
                                                         .Where(t => SchemaObjectSearchHelper.Matches(t.Name, t.Schema, CustomRelToTableSearch, caseSensitive: false, matchWholeWord: false, exactMatch: false))
-                                                        .OrderBy(t => t.Name)
+                                                        .OrderBy(t => t.IsView)
+                                                        .ThenBy(t => t.Name)
                                                         .ToList();
                                                 }
                                                 @if (filteredToTables.Any())
@@ -1734,7 +1774,7 @@ else
                                                         @foreach (var t in filteredToTables)
                                                         {
                                                             var isSelected = t.FullName == CustomRelToTable;
-                                                            <button type="button" class="list-group-item list-group-item-action border-0 py-2 px-3 small d-flex align-items-center"
+                                                            <button type="button" class="list-group-item list-group-item-action border-0 py-2 px-3 small d-flex align-items-center justify-content-between gap-2"
                                                                     style="border-bottom: 1px solid var(--app-border) !important; font-size: 0.85rem; background-color: @(isSelected ? "var(--app-accent)" : "transparent"); color: @(isSelected ? "#fff" : "var(--app-text)");"
                                                                     @onclick="() => SelectToTable(t)">
                                                                 <div class="text-truncate">
@@ -1747,13 +1787,17 @@ else
                                                                         <span class="badge bg-success bg-opacity-25 text-success ms-2" style="font-size: 0.65rem;">PK: @t.PrimaryKeyColumns[0]</span>
                                                                     }
                                                                 </div>
+                                                                @if (t.IsView)
+                                                                {
+                                                                    <span class="badge bg-info bg-opacity-25 text-info border border-info border-opacity-25 flex-shrink-0" style="font-size: 0.62rem;">VIEW</span>
+                                                                }
                                                             </button>
                                                         }
                                                     </div>
                                                 }
                                                 else
                                                 {
-                                                    <div class="p-3 text-muted small text-center">No matching tables found.</div>
+                                                    <div class="p-3 text-muted small text-center">No matching tables or views found.</div>
                                                 }
                                             </div>
                                         }
@@ -1775,7 +1819,7 @@ else
                                         <input class="form-control form-control-sm pe-4 text-truncate"
                                                @bind="CustomRelToColumnSearch"
                                                @bind:event="oninput"
-                                               placeholder="@(string.IsNullOrEmpty(CustomRelToTable) ? "Select target table first..." : "Search target column...")"
+                                               placeholder="@(string.IsNullOrEmpty(CustomRelToTable) ? "Select target table or view first..." : "Search target column...")"
                                                disabled="@(string.IsNullOrEmpty(CustomRelToTable))"
                                                @onfocus="OpenToColumnDropdown"
                                                @onkeydown="HandleToColumnKeyDown"
@@ -1786,7 +1830,7 @@ else
                                             <div class="position-fixed top-0 start-0 w-100 h-100" style="z-index: 1070;" @onclick="CloseAllCustomDropdowns"></div>
                                             <div class="dropdown-menu show w-100 shadow-lg p-0 mt-1 custom-scrollbar-light custom-scrollbar-solid-track" style="position: absolute; top: 100%; left: 0; z-index: 1080; max-height: 200px; overflow-y: auto; overscroll-behavior: contain; background-color: var(--app-dropdown-bg); border-color: var(--app-border);">
                                                 @{
-                                                    var toTableObj = SchemaService.Tables.FirstOrDefault(t => t.FullName == CustomRelToTable);
+                                                    var toTableObj = SchemaService.FindRelationObject(CustomRelToTable);
                                                     var filteredToCols = (toTableObj?.Columns ?? Enumerable.Empty<ColumnInfo>())
                                                         .Where(c => string.IsNullOrWhiteSpace(CustomRelToColumnSearch) ||
                                                                     c.Name.Contains(CustomRelToColumnSearch, StringComparison.OrdinalIgnoreCase) ||
@@ -1927,6 +1971,10 @@ else
                                                     {
                                                         <span class="text-muted fw-normal opacity-75">@fromSchema.</span>
                                                     }<span class="fw-bold text-info">@fromTable</span>
+                                                    @if (SchemaService.IsViewObject(entry.FromTable))
+                                                    {
+                                                        <span class="badge bg-info bg-opacity-25 text-info ms-1" style="font-size: 0.6rem;">VIEW</span>
+                                                    }
                                                     <span class="text-muted">.</span>
                                                     <span class="badge bg-secondary bg-opacity-25 text-light font-monospace">@entry.FromColumn</span>
                                                 </td>
@@ -1936,6 +1984,10 @@ else
                                                     {
                                                         <span class="text-muted fw-normal opacity-75">@toSchema.</span>
                                                     }<span class="fw-bold text-success">@toTable</span>
+                                                    @if (SchemaService.IsViewObject(entry.ToTable))
+                                                    {
+                                                        <span class="badge bg-info bg-opacity-25 text-info ms-1" style="font-size: 0.6rem;">VIEW</span>
+                                                    }
                                                     <span class="text-muted">.</span>
                                                     <span class="badge bg-secondary bg-opacity-25 text-light font-monospace">@entry.ToColumn</span>
                                                 </td>
@@ -2218,32 +2270,10 @@ else
     }
 
     private static (string Schema, string Table) SplitSchemaAndTable(string fullName, SchemaService? schemaService = null)
-    {
-        if (string.IsNullOrWhiteSpace(fullName)) return (string.Empty, string.Empty);
-        var clean = fullName.Replace("[", "").Replace("]", "").Trim();
-        var parts = clean.Split('.');
-        if (parts.Length > 1)
-        {
-            return (parts[0], string.Join(".", parts.Skip(1)));
-        }
-        if (schemaService != null)
-        {
-            var matched = schemaService.Tables.FirstOrDefault(t =>
-                t.Name.Equals(clean, StringComparison.OrdinalIgnoreCase) ||
-                t.FullName.Equals(fullName, StringComparison.OrdinalIgnoreCase));
-            if (matched != null && !string.IsNullOrEmpty(matched.Schema))
-            {
-                return (matched.Schema, matched.Name);
-            }
-        }
-        return (string.Empty, clean);
-    }
+        => SchemaService.SplitSchemaAndName(fullName, schemaService);
 
     private static string FormatTableDisplay(string fullName, SchemaService? schemaService = null)
-    {
-        var (schema, table) = SplitSchemaAndTable(fullName, schemaService);
-        return !string.IsNullOrEmpty(schema) ? $"{schema}.{table}" : table;
-    }
+        => SchemaService.FormatObjectDisplay(fullName, schemaService);
 
     private bool ShowManageRelationshipsModal = false;
     private string ActiveManageRelationshipsTab = "active";
@@ -2588,7 +2618,7 @@ else
         CustomRelFromTableSearch = !string.IsNullOrEmpty(CustomRelFromTable) ? FormatTableDisplay(CustomRelFromTable, SchemaService) : "";
     }
 
-    private void SelectFromTable(TableInfo table)
+    private void SelectFromTable(RelationObjectInfo table)
     {
         CustomRelFromTable = table.FullName;
         CustomRelFromTableSearch = !string.IsNullOrEmpty(table.Schema) ? $"{table.Schema}.{table.Name}" : table.Name;
@@ -2610,7 +2640,8 @@ else
     {
         if (e.Key == "Enter")
         {
-            var match = SchemaService.Tables
+            var match = SchemaService.GetAllRelationObjects()
+                .OrderBy(t => t.IsView)
                 .FirstOrDefault(t => SchemaObjectSearchHelper.Matches(t.Name, t.Schema, CustomRelFromTableSearch, caseSensitive: false, matchWholeWord: false, exactMatch: false));
             if (match != null) SelectFromTable(match);
         }
@@ -2654,7 +2685,7 @@ else
     {
         if (e.Key == "Enter")
         {
-            var fromTableObj = SchemaService.Tables.FirstOrDefault(t => t.FullName == CustomRelFromTable);
+            var fromTableObj = SchemaService.FindRelationObject(CustomRelFromTable);
             if (fromTableObj != null)
             {
                 var match = fromTableObj.Columns.FirstOrDefault(c =>
@@ -2685,7 +2716,7 @@ else
         CustomRelToTableSearch = !string.IsNullOrEmpty(CustomRelToTable) ? FormatTableDisplay(CustomRelToTable, SchemaService) : "";
     }
 
-    private void SelectToTable(TableInfo table)
+    private void SelectToTable(RelationObjectInfo table)
     {
         CustomRelToTable = table.FullName;
         CustomRelToTableSearch = !string.IsNullOrEmpty(table.Schema) ? $"{table.Schema}.{table.Name}" : table.Name;
@@ -2716,7 +2747,8 @@ else
     {
         if (e.Key == "Enter")
         {
-            var match = SchemaService.Tables
+            var match = SchemaService.GetAllRelationObjects()
+                .OrderBy(t => t.IsView)
                 .FirstOrDefault(t => SchemaObjectSearchHelper.Matches(t.Name, t.Schema, CustomRelToTableSearch, caseSensitive: false, matchWholeWord: false, exactMatch: false));
             if (match != null) SelectToTable(match);
         }
@@ -2760,7 +2792,7 @@ else
     {
         if (e.Key == "Enter")
         {
-            var toTableObj = SchemaService.Tables.FirstOrDefault(t => t.FullName == CustomRelToTable);
+            var toTableObj = SchemaService.FindRelationObject(CustomRelToTable);
             if (toTableObj != null)
             {
                 var match = toTableObj.Columns.FirstOrDefault(c =>
@@ -2930,6 +2962,15 @@ else
             return;
         }
 
+        var fromObj = SchemaService.FindRelationObject(CustomRelFromTable);
+        if (fromObj != null && !fromObj.IsView && fromObj.OutgoingKeys.Any(k =>
+            k.Type == RelationshipType.Physical &&
+            string.Equals(k.FromColumn, CustomRelFromColumn, StringComparison.OrdinalIgnoreCase)))
+        {
+            CustomRelErrorMessage = $"Column [{CustomRelFromColumn}] already has a physical foreign key constraint in the database.";
+            return;
+        }
+
         IsProcessingAction = true;
         ActionLoadingMessage = "Saving custom relationship...";
         StateHasChanged();
@@ -2998,10 +3039,11 @@ else
     private string? ActiveOffcanvasTable = null;
     private string GetTooltipHtml(string fullName)
     {
-        var tableInfo = SchemaService.Tables.FirstOrDefault(t => t.FullName == fullName);
-        var schema = tableInfo?.Schema.ToLower() ?? fullName.Split('.').First().Replace("[", "").Replace("]", "").ToLower();
-        var name = tableInfo?.Name ?? fullName.Split('.').Last().Replace("[", "").Replace("]", "");
-        return $"<b>Type:</b> Table<br/><b>Name:</b> {name}<br/><b>Schema:</b> {schema}";
+        var objInfo = SchemaService.FindRelationObject(fullName);
+        var typeLabel = objInfo?.IsView == true ? "View" : "Table";
+        var schema = objInfo?.Schema.ToLower() ?? fullName.Split('.').First().Replace("[", "").Replace("]", "").ToLower();
+        var name = objInfo?.Name ?? fullName.Split('.').Last().Replace("[", "").Replace("]", "");
+        return $"<b>Type:</b> {typeLabel}<br/><b>Name:</b> {name}<br/><b>Schema:</b> {schema}";
     }
 
     private void NavigateToDetails(string fullName)
@@ -3119,28 +3161,17 @@ else
 
     private void ToggleSearchFilter(string type, bool isChecked)
     {
-        if (type == "Table")
-        {
-            bool isCol = SearchFilter == "All" || SearchFilter == "Column";
-            if (isChecked && isCol) SearchFilter = "All";
-            else if (isChecked) SearchFilter = "Table";
-            else if (isCol) SearchFilter = "Column";
-            else SearchFilter = "None";
-        }
-        else if (type == "Column")
-        {
-            bool isTable = SearchFilter == "All" || SearchFilter == "Table";
-            if (isChecked && isTable) SearchFilter = "All";
-            else if (isChecked) SearchFilter = "Column";
-            else if (isTable) SearchFilter = "Table";
-            else SearchFilter = "None";
-        }
+        if (type == "Table") _searchInTables = isChecked;
+        else if (type == "View") _searchInViews = isChecked;
+        else if (type == "Column") _searchInColumns = isChecked;
         ApplySearchImmediately();
     }
 
 
     private bool ShowLimitAlert = false;
-    private string SearchFilter = "All";
+    private bool _searchInTables = true;
+    private bool _searchInViews = true;
+    private bool _searchInColumns = true;
     private bool ExactMatch = false;
     private bool MatchWholeWord = false;
     private bool CaseSensitive = false;
@@ -3209,7 +3240,7 @@ else
 
     public class TableSearchResult
     {
-        public TableInfo Table { get; set; } = default!;
+        public RelationObjectInfo Object { get; set; } = default!;
         public List<ColumnInfo> MatchingColumns { get; set; } = new();
         public string TableId { get; set; } = "";
     }
@@ -3218,8 +3249,8 @@ else
 
     private void UpdateFilteredResults()
     {
-        var tables = SchemaService.Tables;
-        if (tables == null || tables.Count == 0)
+        var objects = SchemaService.GetAllRelationObjects();
+        if (objects.Count == 0)
         {
             FilteredTableResults.Clear();
             return;
@@ -3227,20 +3258,21 @@ else
 
         bool hasSearch = !string.IsNullOrWhiteSpace(SearchCol);
         string searchTerm = hasSearch ? SearchCol.Trim() : "";
-        bool tableFilter = SearchFilter == "All" || SearchFilter == "Table";
-        bool colFilter = SearchFilter == "All" || SearchFilter == "Column";
         StringComparison comp = CaseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
 
         if (!hasSearch)
         {
-            var list = new List<TableSearchResult>(tables.Count);
-            foreach (var table in tables)
+            var list = new List<TableSearchResult>(objects.Count);
+            foreach (var obj in objects)
             {
+                if (obj.IsView && !_searchInViews) continue;
+                if (!obj.IsView && !_searchInTables) continue;
+
                 list.Add(new TableSearchResult
                 {
-                    Table = table,
-                    MatchingColumns = table.Columns,
-                    TableId = "table_" + table.FullName.Replace(".", "_").Replace("\"", "")
+                    Object = obj,
+                    MatchingColumns = obj.Columns,
+                    TableId = (obj.IsView ? "view_" : "table_") + obj.FullName.Replace(".", "_").Replace("\"", "")
                 });
             }
             FilteredTableResults = list;
@@ -3248,23 +3280,21 @@ else
         }
 
         var filtered = new List<TableSearchResult>();
-        foreach (var table in tables)
+        foreach (var obj in objects)
         {
-            bool tableMatches = false;
-            if (tableFilter)
-            {
-                tableMatches = SchemaObjectSearchHelper.Matches(table.Name, table.Schema, searchTerm, CaseSensitive, MatchWholeWord, ExactMatch);
-            }
+            bool objectTypeEnabled = obj.IsView ? _searchInViews : _searchInTables;
+            bool objectMatches = objectTypeEnabled &&
+                SchemaObjectSearchHelper.Matches(obj.Name, obj.Schema, searchTerm, CaseSensitive, MatchWholeWord, ExactMatch);
 
             List<ColumnInfo> matchingColumns;
-            if (tableMatches)
+            if (objectMatches)
             {
-                matchingColumns = table.Columns;
+                matchingColumns = obj.Columns;
             }
-            else if (colFilter)
+            else if (_searchInColumns)
             {
                 matchingColumns = new List<ColumnInfo>();
-                foreach (var c in table.Columns)
+                foreach (var c in obj.Columns)
                 {
                     bool colMatches = false;
                     if (ExactMatch) colMatches = string.Equals(c.Name, searchTerm, comp);
@@ -3283,9 +3313,9 @@ else
             {
                 filtered.Add(new TableSearchResult
                 {
-                    Table = table,
+                    Object = obj,
                     MatchingColumns = matchingColumns,
-                    TableId = "table_" + table.FullName.Replace(".", "_").Replace("\"", "")
+                    TableId = (obj.IsView ? "view_" : "table_") + obj.FullName.Replace(".", "_").Replace("\"", "")
                 });
             }
         }
@@ -3390,7 +3420,7 @@ else
         Generate();
     }
 
-    private void ToggleTableColumns(TableInfo table, bool shouldSelect)
+    private void ToggleTableColumns(RelationObjectInfo table, bool shouldSelect)
     {
         var keys = table.Columns
             .Select(col => GetColumnKey(table, col.Name))
@@ -3413,20 +3443,20 @@ else
         Generate();
     }
 
-    private bool AreAllColumnsSelected(TableInfo table)
+    private bool AreAllColumnsSelected(RelationObjectInfo table)
     {
         return table.Columns.Count > 0 &&
                table.Columns.All(col => SelectedColumns.Contains(GetColumnKey(table, col.Name)));
     }
 
-    private string GetColumnKey(TableInfo table, string columnName)
+    private string GetColumnKey(RelationObjectInfo table, string columnName)
     {
         return $"{table.FullName}.{columnName}";
     }
 
-    private string GetTableCheckboxId(TableInfo table)
+    private string GetTableCheckboxId(RelationObjectInfo table)
     {
-        return $"table-{table.Schema}-{table.Name}"
+        return $"{(table.IsView ? "view" : "table")}-{table.Schema}-{table.Name}"
             .Replace("[", "")
             .Replace("]", "")
             .Replace(".", "-")

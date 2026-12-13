@@ -360,6 +360,46 @@ code:not(.editor-syntax-preview code) {
     box-shadow: 0 8px 16px rgba(0, 0, 0, 0.1);
 }
 
+ul.sql-tree {
+    padding-left: 20px;
+    list-style: none;
+    margin-bottom: 0;
+}
+
+ul.sql-tree li {
+    position: relative;
+    padding-top: 6px;
+    padding-bottom: 6px;
+    padding-left: 20px;
+}
+
+ul.sql-tree li::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 0;
+    border-left: 1px dashed #6c757d;
+    height: 100%;
+}
+
+ul.sql-tree li::after {
+    content: "";
+    position: absolute;
+    top: 18px;
+    left: 0;
+    border-top: 1px dashed #6c757d;
+    width: 15px;
+}
+
+ul.sql-tree li:last-child::before {
+    height: 19px;
+}
+
+.tree-conn {
+    color: #adb5bd;
+    font-size: 0.85em;
+}
+
 /* Accordion Adaptive Styles */
 [data-bs-theme="light"] .accordion-item {
     background-color: var(--app-surface);

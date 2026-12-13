@@ -230,7 +230,7 @@
                                                     }
                                                     @if (fkTable != null)
                                                     {
-                                                        <a href="@BuildTableLink(fkTable)" class="text-white text-decoration-none d-inline-flex align-items-center hover-scale transition-transform" title="Navigate to @GetShortName(fkTable)">
+                                                        <a href="@BuildObjectLink(fkTable)" class="text-white text-decoration-none d-inline-flex align-items-center hover-scale transition-transform" title="Navigate to @GetShortName(fkTable)">
                                                             @col.Name
                                                             @{
                                                                 var shortName = GetShortName(fkTable);
@@ -336,16 +336,25 @@
                                         @foreach (var rel in FilteredOutgoingKeys)
                                         {
                                             var isGlow = _glowTarget != null && _glowTarget.Equals(rel.ToTable, StringComparison.OrdinalIgnoreCase);
+                                            var isParentView = SchemaService.IsViewObject(rel.ToTable);
+                                            var parentObjName = rel.ToTable.Replace("[", "").Replace("]", "").Split('.').LastOrDefault();
+                                            var parentSchemaName = rel.ToTable.Replace("[", "").Replace("]", "").Split('.').FirstOrDefault();
                                             <div class="col-12 col-md-6">
-                                                <a id="@($"item-{rel.ToTable.Replace("[", "").Replace("]", "")}")" href="@BuildTableLink(rel.ToTable)" class="card text-decoration-none h-100 hover-scale transition-transform @(isGlow ? "glow-highlight" : "")" style="background-color: rgba(0, 0, 0, 0.2); border: 1px solid rgba(255, 255, 255, 0.1);"
-                                                   data-bs-tooltip="true" data-bs-html="true" data-bs-title="<b>Type:</b> Table<br/><b>Name:</b> @(rel.ToTable.Replace("[", "").Replace("]", "").Split('.').LastOrDefault())<br/><b>Schema:</b> @(rel.ToTable.Replace("[", "").Replace("]", "").Split('.').FirstOrDefault()?.ToLower())" data-bs-placement="bottom">
+                                                <a id="@($"item-{rel.ToTable.Replace("[", "").Replace("]", "")}")" href="@BuildObjectLink(rel.ToTable)" class="card text-decoration-none h-100 hover-scale transition-transform @(isGlow ? "glow-highlight" : "")" style="background-color: rgba(0, 0, 0, 0.2); border: 1px solid rgba(255, 255, 255, 0.1);"
+                                                   data-bs-tooltip="true" data-bs-html="true" data-bs-title="<b>Type:</b> @(isParentView ? "View" : "Table")<br/><b>Name:</b> @parentObjName<br/><b>Schema:</b> @parentSchemaName?.ToLower()" data-bs-placement="bottom">
                                                     <div class="card-body py-3 px-4 d-flex align-items-center gap-3">
-                                                        <div class="text-primary fw-bold fs-4 flex-shrink-0">
-                                                            <i class="bi bi-table"></i>
+                                                        <div class="@(isParentView ? "text-success" : "text-primary") fw-bold fs-4 flex-shrink-0">
+                                                            <i class="bi @(isParentView ? "bi-layout-text-window" : "bi-table")"></i>
                                                         </div>
-                                                        <div class="overflow-hidden" style="min-width: 0;">
-                                                            <div class="text-white fw-bold text-truncate" style="font-size: 0.95em;">@(rel.ToTable.Replace("[", "").Replace("]", "").Split('.').LastOrDefault())</div>
-                                                            <div class="text-muted mt-1 text-truncate" style="font-size: 0.7em; letter-spacing: 0.5px;">SCHEMA: <span class="text-lowercase">@(rel.ToTable.Replace("[", "").Replace("]", "").Split('.').FirstOrDefault())</span></div>
+                                                        <div class="overflow-hidden flex-grow-1" style="min-width: 0;">
+                                                            <div class="d-flex align-items-center gap-2">
+                                                                <span class="text-white fw-bold text-truncate" style="font-size: 0.95em;">@parentObjName</span>
+                                                                @if (isParentView)
+                                                                {
+                                                                    <span class="badge bg-info bg-opacity-25 text-info border border-info border-opacity-25 flex-shrink-0" style="font-size: 0.62rem;">VIEW</span>
+                                                                }
+                                                            </div>
+                                                            <div class="text-muted mt-1 text-truncate" style="font-size: 0.7em; letter-spacing: 0.5px;">SCHEMA: <span class="text-lowercase">@parentSchemaName</span></div>
                                                         </div>
                                                     </div>
                                                 </a>
@@ -386,16 +395,25 @@
                                         @foreach (var rel in FilteredIncomingKeys)
                                         {
                                             var isGlow = _glowTarget != null && _glowTarget.Equals(rel.FromTable, StringComparison.OrdinalIgnoreCase);
+                                            var isChildView = SchemaService.IsViewObject(rel.FromTable);
+                                            var childObjName = rel.FromTable.Replace("[", "").Replace("]", "").Split('.').LastOrDefault();
+                                            var childSchemaName = rel.FromTable.Replace("[", "").Replace("]", "").Split('.').FirstOrDefault();
                                             <div class="col-12 col-md-6">
-                                                <a id="@($"item-{rel.FromTable.Replace("[", "").Replace("]", "")}")" href="@BuildTableLink(rel.FromTable)" class="card text-decoration-none h-100 hover-scale transition-transform @(isGlow ? "glow-highlight" : "")" style="background-color: rgba(0, 0, 0, 0.2); border: 1px solid rgba(255, 255, 255, 0.1);"
-                                                   data-bs-tooltip="true" data-bs-html="true" data-bs-title="<b>Type:</b> Table<br/><b>Name:</b> @(rel.FromTable.Replace("[", "").Replace("]", "").Split('.').LastOrDefault())<br/><b>Schema:</b> @(rel.FromTable.Replace("[", "").Replace("]", "").Split('.').FirstOrDefault()?.ToLower())" data-bs-placement="bottom">
+                                                <a id="@($"item-{rel.FromTable.Replace("[", "").Replace("]", "")}")" href="@BuildObjectLink(rel.FromTable)" class="card text-decoration-none h-100 hover-scale transition-transform @(isGlow ? "glow-highlight" : "")" style="background-color: rgba(0, 0, 0, 0.2); border: 1px solid rgba(255, 255, 255, 0.1);"
+                                                   data-bs-tooltip="true" data-bs-html="true" data-bs-title="<b>Type:</b> @(isChildView ? "View" : "Table")<br/><b>Name:</b> @childObjName<br/><b>Schema:</b> @childSchemaName?.ToLower()" data-bs-placement="bottom">
                                                     <div class="card-body py-3 px-4 d-flex align-items-center gap-3">
-                                                        <div class="text-primary fw-bold fs-4 flex-shrink-0">
-                                                            <i class="bi bi-table"></i>
+                                                        <div class="@(isChildView ? "text-success" : "text-primary") fw-bold fs-4 flex-shrink-0">
+                                                            <i class="bi @(isChildView ? "bi-layout-text-window" : "bi-table")"></i>
                                                         </div>
-                                                        <div class="overflow-hidden" style="min-width: 0;">
-                                                            <div class="text-white fw-bold text-truncate" style="font-size: 0.95em;">@(rel.FromTable.Replace("[", "").Replace("]", "").Split('.').LastOrDefault())</div>
-                                                            <div class="text-muted mt-1 text-truncate" style="font-size: 0.7em; letter-spacing: 0.5px;">SCHEMA: <span class="text-lowercase">@(rel.FromTable.Replace("[", "").Replace("]", "").Split('.').FirstOrDefault())</span></div>
+                                                        <div class="overflow-hidden flex-grow-1" style="min-width: 0;">
+                                                            <div class="d-flex align-items-center gap-2">
+                                                                <span class="text-white fw-bold text-truncate" style="font-size: 0.95em;">@childObjName</span>
+                                                                @if (isChildView)
+                                                                {
+                                                                    <span class="badge bg-info bg-opacity-25 text-info border border-info border-opacity-25 flex-shrink-0" style="font-size: 0.62rem;">VIEW</span>
+                                                                }
+                                                            </div>
+                                                            <div class="text-muted mt-1 text-truncate" style="font-size: 0.7em; letter-spacing: 0.5px;">SCHEMA: <span class="text-lowercase">@childSchemaName</span></div>
                                                         </div>
                                                     </div>
                                                 </a>
@@ -418,48 +436,6 @@
                         </h2>
                         <div id="collapseTree" class="accordion-collapse collapse" aria-labelledby="headingTree" data-bs-parent="#relationshipsAccordion">
                             <div class="accordion-body text-white">
-                                        <style>
-                                            ul.sql-tree {
-                                                padding-left: 20px;
-                                                list-style: none;
-                                                margin-bottom: 0;
-                                            }
-
-                                            ul.sql-tree li {
-                                                position: relative;
-                                                padding-top: 6px;
-                                                padding-bottom: 6px;
-                                                padding-left: 20px;
-                                            }
-
-                                            ul.sql-tree li::before {
-                                                content: "";
-                                                position: absolute;
-                                                top: 0;
-                                                left: 0;
-                                                border-left: 1px dashed #6c757d;
-                                                height: 100%;
-                                            }
-
-                                            ul.sql-tree li::after {
-                                                content: "";
-                                                position: absolute;
-                                                top: 18px;
-                                                left: 0;
-                                                border-top: 1px dashed #6c757d;
-                                                width: 15px;
-                                            }
-
-                                            ul.sql-tree li:last-child::before {
-                                                height: 19px;
-                                            }
-
-                                            .tree-conn {
-                                                color: #adb5bd;
-                                                font-size: 0.85em;
-                                            }
-                                        </style>
-
                                         @if (!Table.OutgoingKeys.Any() && !Table.IncomingKeys.Any())
                                         {
                                             <div class="d-flex justify-content-center align-items-center bg-transparent rounded overflow-hidden position-relative" style="padding: 3rem 1rem; width: 100%; border: 1px solid #444;">
@@ -1938,24 +1914,34 @@
 
 
 
-    private RenderFragment RenderUpstream(TableInfo currentTable, HashSet<string> path) => __builder =>
+    private RenderFragment RenderUpstream(TableInfo currentTable, HashSet<string> path)
     {
-        var nextPath = new HashSet<string>(path) { currentTable.FullName };
-        var parents = currentTable.OutgoingKeys;
+        var obj = SchemaService.FindRelationObject(currentTable.FullName);
+        return obj != null ? RenderUpstream(obj, path) : (_ => { });
+    }
+
+    private RenderFragment RenderUpstream(RelationObjectInfo currentObj, HashSet<string> path) => __builder =>
+    {
+        var nextPath = new HashSet<string>(path) { currentObj.FullName };
+        var parents = currentObj.OutgoingKeys;
         if (!parents.Any()) return;
 
         <ul class="sql-tree">
             @foreach (var rel in parents)
             {
-                var parentTable = SchemaService.Tables.FirstOrDefault(t => t.FullName == rel.ToTable);
-                if (parentTable == null) continue;
+                var parentObj = SchemaService.FindRelationObject(rel.ToTable);
+                if (parentObj == null) continue;
 
-                bool isCycle = path.Contains(parentTable.FullName);
+                bool isCycle = path.Contains(parentObj.FullName);
 
                 <li>
-                    <a href="@BuildTableLink(parentTable.FullName)" class="text-decoration-none"
-                       data-bs-tooltip="true" data-bs-html="true" data-bs-title="<b>Type:</b> Table<br/><b>Name:</b> @parentTable.Name<br/><b>Schema:</b> @parentTable.Schema.ToLower()<br/><b>Join:</b> ON @(GetShortName(currentTable.Name)).@(rel.FromColumn) = @(GetShortName(parentTable.Name)).@(rel.ToColumn)" data-bs-placement="right">
-                        <span style="color: #00e676; font-weight: bold;">@GetShortName(parentTable.Name)</span>
+                    <a href="@BuildObjectLink(parentObj.FullName)" class="text-decoration-none"
+                       data-bs-tooltip="true" data-bs-html="true" data-bs-title="<b>Type:</b> @(parentObj.IsView ? "View" : "Table")<br/><b>Name:</b> @parentObj.Name<br/><b>Schema:</b> @parentObj.Schema.ToLower()<br/><b>Join:</b> ON @(GetShortName(currentObj.Name)).@(rel.FromColumn) = @(GetShortName(parentObj.Name)).@(rel.ToColumn)" data-bs-placement="right">
+                        <span style="color: #00e676; font-weight: bold;">@GetShortName(parentObj.Name)</span>
+                        @if (parentObj.IsView)
+                        {
+                            <span class="badge bg-info bg-opacity-25 text-info border border-info border-opacity-25 ms-1" style="font-size: 0.6rem;">VIEW</span>
+                        }
                     </a>
                     @if (isCycle)
                     {
@@ -1963,31 +1949,41 @@
                     }
                     else
                     {
-                        @RenderUpstream(parentTable, nextPath)
+                        @RenderUpstream(parentObj, nextPath)
                     }
                 </li>
             }
         </ul>
     };
 
-    private RenderFragment RenderDownstream(TableInfo currentTable, HashSet<string> path) => __builder =>
+    private RenderFragment RenderDownstream(TableInfo currentTable, HashSet<string> path)
     {
-        var nextPath = new HashSet<string>(path) { currentTable.FullName };
-        var children = currentTable.IncomingKeys;
+        var obj = SchemaService.FindRelationObject(currentTable.FullName);
+        return obj != null ? RenderDownstream(obj, path) : (_ => { });
+    }
+
+    private RenderFragment RenderDownstream(RelationObjectInfo currentObj, HashSet<string> path) => __builder =>
+    {
+        var nextPath = new HashSet<string>(path) { currentObj.FullName };
+        var children = currentObj.IncomingKeys;
         if (!children.Any()) return;
 
         <ul class="sql-tree">
             @foreach (var rel in children)
             {
-                var childTable = SchemaService.Tables.FirstOrDefault(t => t.FullName == rel.FromTable);
-                if (childTable == null) continue;
+                var childObj = SchemaService.FindRelationObject(rel.FromTable);
+                if (childObj == null) continue;
 
-                bool isCycle = path.Contains(childTable.FullName);
+                bool isCycle = path.Contains(childObj.FullName);
 
                 <li>
-                    <a href="@BuildTableLink(childTable.FullName)" class="text-decoration-none"
-                       data-bs-tooltip="true" data-bs-html="true" data-bs-title="<b>Type:</b> Table<br/><b>Name:</b> @childTable.Name<br/><b>Schema:</b> @childTable.Schema.ToLower()<br/><b>Join:</b> ON @(GetShortName(currentTable.Name)).@(rel.ToColumn) = @(GetShortName(childTable.Name)).@(rel.FromColumn)" data-bs-placement="right">
-                        <span style="color: #ff9800; font-weight: bold;">@GetShortName(childTable.Name)</span>
+                    <a href="@BuildObjectLink(childObj.FullName)" class="text-decoration-none"
+                       data-bs-tooltip="true" data-bs-html="true" data-bs-title="<b>Type:</b> @(childObj.IsView ? "View" : "Table")<br/><b>Name:</b> @childObj.Name<br/><b>Schema:</b> @childObj.Schema.ToLower()<br/><b>Join:</b> ON @(GetShortName(currentObj.Name)).@(rel.ToColumn) = @(GetShortName(childObj.Name)).@(rel.FromColumn)" data-bs-placement="right">
+                        <span style="color: #ff9800; font-weight: bold;">@GetShortName(childObj.Name)</span>
+                        @if (childObj.IsView)
+                        {
+                            <span class="badge bg-info bg-opacity-25 text-info border border-info border-opacity-25 ms-1" style="font-size: 0.6rem;">VIEW</span>
+                        }
                     </a>
                     @if (isCycle)
                     {
@@ -1995,7 +1991,7 @@
                     }
                     else
                     {
-                        @RenderDownstream(childTable, nextPath)
+                        @RenderDownstream(childObj, nextPath)
                     }
                 </li>
             }
