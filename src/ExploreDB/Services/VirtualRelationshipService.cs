@@ -95,7 +95,6 @@ public class VirtualRelationshipService
 
     // Entries for current active server + database
     private readonly List<VirtualRelationshipEntry> _entries = new();
-    private readonly List<Relationship> _suggestedRelationships = new();
 
     // Non-routing lookup tables for current active context
     private readonly HashSet<string> _confirmedNonRoutingTables = new(StringComparer.OrdinalIgnoreCase);
@@ -127,17 +126,12 @@ public class VirtualRelationshipService
         }
     }
 
-    private bool _hasScannedSuggestions = false;
-    public bool HasScannedSuggestions => _hasScannedSuggestions;
-
     private void HandleConnectionOrDatabaseChanged()
     {
         _entries.Clear();
-        _suggestedRelationships.Clear();
         _confirmedNonRoutingTables.Clear();
         _dismissedLookupTables.Clear();
         _suggestedLookupTables.Clear();
-        _hasScannedSuggestions = false;
         LoadCurrentDatabaseEntries();
         DetectLookupTables();
         SyncActiveToSchema();
@@ -151,43 +145,6 @@ public class VirtualRelationshipService
         }
         DetectLookupTables();
         SyncActiveToSchema();
-    }
-
-    public void EnsureSuggestionsScanned(bool forceRescan = false)
-    {
-        if (!_hasScannedSuggestions || forceRescan)
-        {
-            DetectAndSync();
-        }
-    }
-
-    private bool _isScanningSuggestions = false;
-    public bool IsScanningSuggestions => _isScanningSuggestions;
-    public event Action? OnScanningStateChanged;
-
-    public async Task EnsureSuggestionsScannedAsync(bool forceRescan = false)
-    {
-        if (_isScanningSuggestions) return;
-        if (!_hasScannedSuggestions || forceRescan)
-        {
-            _isScanningSuggestions = true;
-            OnScanningStateChanged?.Invoke();
-
-            try
-            {
-                await Task.Run(async () =>
-                {
-                    DetectAndSync();
-                    // Brief 250ms smoothing delay so the scan animation is perceived smoothly without flashing
-                    await Task.Delay(250);
-                });
-            }
-            finally
-            {
-                _isScanningSuggestions = false;
-                OnScanningStateChanged?.Invoke();
-            }
-        }
     }
 
     private string? _activeProfileName;
@@ -429,245 +386,6 @@ public class VirtualRelationshipService
         return name.Replace("[", "").Replace("]", "").Trim();
     }
 
-    /// <summary>
-    /// Runs the 4-rule bulletproof inference engine against loaded tables,
-    /// merges approved virtual relationships into SchemaService, and populates suggested list.
-    /// Columns that already participate in physical database foreign keys or active approved virtual keys
-    /// are strictly excluded from candidate suggestions.
-    /// </summary>
-    public void DetectAndSync()
-    {
-        _hasScannedSuggestions = true;
-        LoadCurrentDatabaseEntries();
-        _suggestedRelationships.Clear();
-
-        var tables = _schemaService.Tables;
-        if (tables == null || tables.Count == 0) return;
-
-        var blacklistedKeys = new HashSet<string>(
-            _entries.Where(e => e.IsBlacklisted).Select(e => e.Key),
-            StringComparer.OrdinalIgnoreCase);
-
-        // Pre-index existing physical foreign keys by both full key and source column
-        var existingPhysicalFkColumns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var existingPhysicalKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var t in tables)
-        {
-            foreach (var fk in t.OutgoingKeys.Where(k => k.Type == RelationshipType.Physical))
-            {
-                var normFrom = NormalizeFullTableName(fk.FromTable);
-                var normTo = NormalizeFullTableName(fk.ToTable);
-
-                existingPhysicalFkColumns.Add($"{normFrom}|{fk.FromColumn}");
-                if (normFrom.Contains('.'))
-                {
-                    var dot = normFrom.LastIndexOf('.');
-                    existingPhysicalFkColumns.Add($"{normFrom.Substring(dot + 1)}|{fk.FromColumn}");
-                }
-
-                existingPhysicalKeys.Add($"{normFrom}|{fk.FromColumn}|{normTo}|{fk.ToColumn}");
-                existingPhysicalKeys.Add($"{fk.FromTable}|{fk.FromColumn}|{fk.ToTable}|{fk.ToColumn}");
-            }
-        }
-
-        // Pre-index active approved virtual relationship columns
-        var activeVirtualColumns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var e in _entries.Where(e => e.IsApproved && !e.IsBlacklisted))
-        {
-            var normFrom = NormalizeFullTableName(e.FromTable);
-            activeVirtualColumns.Add($"{normFrom}|{e.FromColumn}");
-            if (normFrom.Contains('.'))
-            {
-                var dot = normFrom.LastIndexOf('.');
-                activeVirtualColumns.Add($"{normFrom.Substring(dot + 1)}|{e.FromColumn}");
-            }
-        }
-
-        // Rule 1 Anchor: Find all candidate target tables that have a single-column Primary Key or single-column Unique Key
-        var targetCandidates = new List<(TableInfo Table, ColumnInfo TargetCol, bool IsPk)>();
-        foreach (var t in tables)
-        {
-            var pkCols = t.Columns.Where(c => c.IsPrimaryKey).ToList();
-            if (pkCols.Count == 1)
-            {
-                targetCandidates.Add((t, pkCols[0], true));
-            }
-            else
-            {
-                var uqCols = t.Columns.Where(c => c.IsUnique).ToList();
-                if (uqCols.Count == 1)
-                {
-                    targetCandidates.Add((t, uqCols[0], false));
-                }
-            }
-        }
-
-        var detected = new List<Relationship>();
-
-        // Pre-populate detected with all approved virtual relationships from storage (both Inferred and UserDefined)
-        foreach (var approved in _entries.Where(e => e.IsApproved && !e.IsBlacklisted))
-        {
-            var normFrom = NormalizeFullTableName(approved.FromTable);
-            var normTo = NormalizeFullTableName(approved.ToTable);
-            var colKey = $"{normFrom}|{approved.FromColumn}";
-            var colKeyShort = normFrom.Contains('.') ? $"{normFrom.Substring(normFrom.LastIndexOf('.') + 1)}|{approved.FromColumn}" : colKey;
-            var fullKey = $"{normFrom}|{approved.FromColumn}|{normTo}|{approved.ToColumn}";
-
-            // Safety guard: If this column physically has a database FK constraint now, do not activate virtual key
-            if (existingPhysicalFkColumns.Contains(colKey) ||
-                existingPhysicalFkColumns.Contains(colKeyShort) ||
-                existingPhysicalKeys.Contains(fullKey) ||
-                existingPhysicalKeys.Contains(approved.Key))
-            {
-                continue;
-            }
-
-            detected.Add(new Relationship
-            {
-                FromTable = approved.FromTable,
-                FromColumn = approved.FromColumn,
-                ToTable = approved.ToTable,
-                ToColumn = approved.ToColumn,
-                IsNullable = approved.IsNullable,
-                Type = approved.Type,
-                ConfidenceScore = approved.ConfidenceScore,
-                MatchReason = approved.MatchReason ?? (approved.Type == RelationshipType.UserDefined ? "User Defined" : "Virtual")
-            });
-        }
-
-        // Generic blacklist columns that must NEVER match across different tables unless entity name is prefixed
-        var genericBlacklist = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-        {
-            "id", "code", "guid", "type", "status", "name", "desc", "description",
-            "value", "date", "createddate", "createdby", "updateddate", "updatedby",
-            "modifieddate", "modifiedby", "isdeleted", "isactive", "rowversion", "timestamp"
-        };
-
-        foreach (var childTable in tables)
-        {
-            var normChildTable = NormalizeFullTableName(childTable.FullName);
-
-            foreach (var childCol in childTable.Columns)
-            {
-                var colName = childCol.Name.Trim();
-                if (genericBlacklist.Contains(colName)) continue;
-
-                var colKey = $"{normChildTable}|{colName}";
-                var colKeyShort = $"{childTable.Name}|{colName}";
-
-                // 1. Skip if column already participates in a physical database foreign key constraint
-                if (childTable.OutgoingKeys.Any(k => k.Type == RelationshipType.Physical && string.Equals(k.FromColumn, colName, StringComparison.OrdinalIgnoreCase)) ||
-                    existingPhysicalFkColumns.Contains(colKey) ||
-                    existingPhysicalFkColumns.Contains(colKeyShort))
-                {
-                    continue;
-                }
-
-                // 2. Skip if column already has an active approved virtual relationship
-                if (activeVirtualColumns.Contains(colKey) || activeVirtualColumns.Contains(colKeyShort))
-                {
-                    continue;
-                }
-
-                // Match against candidate target tables
-                var matchesForColumn = new List<(TableInfo TargetTable, ColumnInfo TargetCol, int Confidence, string Reason)>();
-
-                foreach (var (parentTable, parentCol, isPk) in targetCandidates)
-                {
-                    // Do not self-match unless role column (e.g. ParentId, ManagerId)
-                    bool isSelf = string.Equals(childTable.FullName, parentTable.FullName, StringComparison.OrdinalIgnoreCase) ||
-                                  string.Equals(normChildTable, NormalizeFullTableName(parentTable.FullName), StringComparison.OrdinalIgnoreCase);
-
-                    // A column can NEVER reference itself, and a table's primary key can NEVER be a foreign key to itself on the same table
-                    if (isSelf && (childCol.IsPrimaryKey || string.Equals(childCol.Name, parentCol.Name, StringComparison.OrdinalIgnoreCase)))
-                    {
-                        continue;
-                    }
-
-                    // Rule 2: Strict Data Type Match
-                    if (!AreDataTypesCompatible(childCol.DataType, parentCol.DataType))
-                    {
-                        continue;
-                    }
-
-                    // Rule 3 & 4: Naming Pattern Engine
-                    var (isMatch, confidence, reason) = MatchNamingPattern(
-                        childTable.Name,
-                        colName,
-                        parentTable.Name,
-                        parentCol.Name,
-                        isSelf);
-
-                    if (isMatch)
-                    {
-                        // Check schema affinity: same schema gets +5 bonus confidence
-                        if (string.Equals(childTable.Schema, parentTable.Schema, StringComparison.OrdinalIgnoreCase))
-                        {
-                            confidence = Math.Min(100, confidence + 5);
-                        }
-                        else
-                        {
-                            confidence -= 5;
-                        }
-
-                        matchesForColumn.Add((parentTable, parentCol, confidence, reason));
-                    }
-                }
-
-                if (matchesForColumn.Count == 0) continue;
-
-                // If multiple candidate parent tables match the same child column (e.g. multi-schema ambiguity),
-                // check if one has significantly higher confidence or same schema.
-                var bestMatches = matchesForColumn.OrderByDescending(m => m.Confidence).ToList();
-                var topMatch = bestMatches[0];
-
-                // If ambiguous (multiple targets with identical high confidence across different tables)
-                bool isAmbiguous = bestMatches.Count > 1 && bestMatches[1].Confidence >= topMatch.Confidence - 5;
-                if (isAmbiguous)
-                {
-                    topMatch.Confidence = 70;
-                    topMatch.Reason += " (Note: Multiple candidate tables matched; user verification recommended)";
-                }
-
-                // A column can NEVER reference itself on the same table
-                if (string.Equals(childTable.FullName, topMatch.TargetTable.FullName, StringComparison.OrdinalIgnoreCase) &&
-                    string.Equals(childCol.Name, topMatch.TargetCol.Name, StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-
-                var key = $"{childTable.FullName}|{childCol.Name}|{topMatch.TargetTable.FullName}|{topMatch.TargetCol.Name}";
-
-                // Skip if physical FK already exists
-                if (existingPhysicalKeys.Contains(key)) continue;
-
-                // Skip if blacklisted by user
-                if (blacklistedKeys.Contains(key)) continue;
-
-                var rel = new Relationship
-                {
-                    FromTable = childTable.FullName,
-                    FromColumn = childCol.Name,
-                    ToTable = topMatch.TargetTable.FullName,
-                    ToColumn = topMatch.TargetCol.Name,
-                    IsNullable = true,
-                    Type = RelationshipType.Inferred,
-                    ConfidenceScore = topMatch.Confidence,
-                    MatchReason = topMatch.Reason
-                };
-
-                // Inferred candidate: queue for user review in suggested list (strict user control - never auto-approve)
-                _suggestedRelationships.Add(rel);
-            }
-        }
-
-        SaveCurrentDatabaseEntries();
-
-        // Push all active virtual relationships to SchemaService
-        _schemaService.ApplyVirtualRelationships(detected);
-        OnVirtualRelationshipsChanged?.Invoke();
-    }
-
     public void SyncActiveToSchema()
     {
         var tables = _schemaService.Tables;
@@ -713,147 +431,6 @@ public class VirtualRelationshipService
 
         _schemaService.ApplyVirtualRelationships(activeList);
         OnVirtualRelationshipsChanged?.Invoke();
-    }
-
-    private static (bool IsMatch, int Confidence, string Reason) MatchNamingPattern(
-        string childTableName,
-        string childColName,
-        string parentTableName,
-        string parentColName,
-        bool isSelf)
-    {
-        var cleanChildTable = CleanObjectName(childTableName);
-        var cleanParentTable = CleanObjectName(parentTableName);
-        var singularParent = Singularize(cleanParentTable);
-
-        var normChildCol = NormalizeIdentifier(childColName);
-        var normParentCol = NormalizeIdentifier(parentColName);
-        var normParentTable = NormalizeIdentifier(cleanParentTable);
-        var normSingularParent = NormalizeIdentifier(singularParent);
-
-        // Pattern 2: Self-referential hierarchies
-        if (isSelf)
-        {
-            // A column can NEVER reference itself on the same table
-            if (string.Equals(normChildCol, normParentCol, StringComparison.OrdinalIgnoreCase))
-            {
-                return (false, 0, string.Empty);
-            }
-
-            if (normChildCol is "parentid" or "parent_id" or "managerid" or "manager_id" or "reportsto" or "reportstoid")
-            {
-                return (true, 88, $"Self-referencing hierarchy column [{childColName}] referencing {parentTableName}.[{parentColName}]");
-            }
-            if (normChildCol.StartsWith("parent") && (normChildCol.EndsWith("id") || normChildCol.EndsWith(normParentCol)))
-            {
-                return (true, 85, $"Self-referencing hierarchy column [{childColName}] referencing {parentTableName}.[{parentColName}]");
-            }
-            return (false, 0, string.Empty);
-        }
-
-        // Pattern 1: Exact match with Parent PK (e.g. child has Customer_Id and parent PK is Customer_Id)
-        // STRICT: Only across different tables!
-        if (!string.Equals(normParentCol, "id", StringComparison.OrdinalIgnoreCase) &&
-            string.Equals(normChildCol, normParentCol, StringComparison.OrdinalIgnoreCase))
-        {
-            return (true, 98, $"Column [{childColName}] directly matches primary key [{parentColName}] of {parentTableName}");
-        }
-
-        // Pattern 3: Singular parent + "id" (e.g. Customer_Id, CustomerId, customer_id, CUSTOMER_ID)
-        var expectedSingularId = normSingularParent + "id";
-        var expectedPluralId = normParentTable + "id";
-
-        if (string.Equals(normChildCol, expectedSingularId, StringComparison.OrdinalIgnoreCase))
-        {
-            return (true, 95, $"Column [{childColName}] matches [{singularParent}Id] referencing {parentTableName}.[{parentColName}]");
-        }
-
-        // Pattern 4: Plural parent + "id" (e.g. Customers_Id, CustomersId)
-        if (string.Equals(normChildCol, expectedPluralId, StringComparison.OrdinalIgnoreCase))
-        {
-            return (true, 90, $"Column [{childColName}] matches [{cleanParentTable}Id] referencing {parentTableName}.[{parentColName}]");
-        }
-
-        // Pattern 5: Role prefix + parent name + id (e.g. Billing_Customer_Id, Sender_User_Id, ShipTo_Customer_Id)
-        if (normChildCol.EndsWith(expectedSingularId, StringComparison.OrdinalIgnoreCase) && normChildCol.Length > expectedSingularId.Length)
-        {
-            var prefix = childColName.Substring(0, childColName.Length - expectedSingularId.Length).TrimEnd('_', '-');
-            return (true, 85, $"Role-prefixed foreign key [{childColName}] (Role: {prefix}) referencing {parentTableName}.[{parentColName}]");
-        }
-
-        // Pattern 6: Standard prefix like fk_CustomerId or fk_Customer
-        if (normChildCol.StartsWith("fk") && (normChildCol.EndsWith(expectedSingularId) || normChildCol.EndsWith(normSingularParent)))
-        {
-            return (true, 92, $"Prefixed foreign key [{childColName}] referencing {parentTableName}.[{parentColName}]");
-        }
-
-        return (false, 0, string.Empty);
-    }
-
-    private static string CleanObjectName(string name)
-    {
-        var clean = name.Replace("[", "").Replace("]", "").Trim();
-        var dot = clean.LastIndexOf('.');
-        if (dot >= 0) clean = clean.Substring(dot + 1);
-        // Strip common table prefixes
-        clean = Regex.Replace(clean, @"^(?:tbl_|tbl|tab_|t_)", "", RegexOptions.IgnoreCase);
-        return clean;
-    }
-
-    private static string NormalizeIdentifier(string name)
-    {
-        return name.Replace("_", "").Replace("-", "").Replace(" ", "").ToLowerInvariant();
-    }
-
-    private static string Singularize(string word)
-    {
-        if (string.IsNullOrWhiteSpace(word) || word.Length <= 3) return word;
-
-        if (word.EndsWith("ies", StringComparison.OrdinalIgnoreCase) && word.Length > 4)
-        {
-            return word.Substring(0, word.Length - 3) + "y";
-        }
-        if (word.EndsWith("sses", StringComparison.OrdinalIgnoreCase) && word.Length > 4)
-        {
-            return word.Substring(0, word.Length - 2);
-        }
-        if (word.EndsWith("xes", StringComparison.OrdinalIgnoreCase) && word.Length > 4)
-        {
-            return word.Substring(0, word.Length - 2);
-        }
-        if (word.EndsWith("s", StringComparison.OrdinalIgnoreCase) &&
-            !word.EndsWith("ss", StringComparison.OrdinalIgnoreCase) &&
-            !word.EndsWith("us", StringComparison.OrdinalIgnoreCase) &&
-            !word.EndsWith("is", StringComparison.OrdinalIgnoreCase))
-        {
-            return word.Substring(0, word.Length - 1);
-        }
-
-        return word;
-    }
-
-    private static bool AreDataTypesCompatible(string childType, string parentType)
-    {
-        var c = NormalizeType(childType);
-        var p = NormalizeType(parentType);
-        return string.Equals(c, p, StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static string NormalizeType(string dataType)
-    {
-        var t = dataType.ToLowerInvariant().Trim();
-        var paren = t.IndexOf('(');
-        if (paren > 0) t = t.Substring(0, paren);
-        return t switch
-        {
-            "int" or "integer" => "int",
-            "bigint" => "bigint",
-            "smallint" => "smallint",
-            "tinyint" => "tinyint",
-            "uniqueidentifier" or "guid" => "uniqueidentifier",
-            "varchar" or "nvarchar" or "char" or "nchar" or "text" or "ntext" => "string",
-            _ => t
-        };
     }
 
     /// <summary>
@@ -926,20 +503,6 @@ public class VirtualRelationshipService
         return _entries.Where(e => e.IsApproved && !e.IsBlacklisted).ToList();
     }
 
-    public IReadOnlyList<Relationship> GetSuggestedRelationships()
-    {
-        return _suggestedRelationships
-            .OrderByDescending(r => r.ConfidenceScore)
-            .ThenBy(r => r.FromTable)
-            .ThenBy(r => r.FromColumn)
-            .ToList();
-    }
-
-    public IReadOnlyList<VirtualRelationshipEntry> GetBlacklistedEntries()
-    {
-        return _entries.Where(e => e.IsBlacklisted).ToList();
-    }
-
     public void AddCustomRelationship(Relationship rel)
     {
         rel.Type = RelationshipType.UserDefined;
@@ -967,81 +530,9 @@ public class VirtualRelationshipService
         SyncActiveToSchema();
     }
 
-    public void ApproveRelationship(Relationship rel)
-    {
-        var key = $"{rel.FromTable}|{rel.FromColumn}|{rel.ToTable}|{rel.ToColumn}";
-        _suggestedRelationships.RemoveAll(r => string.Equals($"{r.FromTable}|{r.FromColumn}|{r.ToTable}|{r.ToColumn}", key, StringComparison.OrdinalIgnoreCase));
-
-        var existing = _entries.FirstOrDefault(e => string.Equals(e.Key, key, StringComparison.OrdinalIgnoreCase));
-        if (existing != null)
-        {
-            existing.IsApproved = true;
-            existing.IsBlacklisted = false;
-        }
-        else
-        {
-            _entries.Add(new VirtualRelationshipEntry
-            {
-                FromTable = rel.FromTable,
-                FromColumn = rel.FromColumn,
-                ToTable = rel.ToTable,
-                ToColumn = rel.ToColumn,
-                IsNullable = rel.IsNullable,
-                Type = rel.Type,
-                ConfidenceScore = rel.ConfidenceScore,
-                MatchReason = rel.MatchReason,
-                IsApproved = true,
-                IsBlacklisted = false
-            });
-        }
-
-        SaveCurrentDatabaseEntries();
-        SyncActiveToSchema();
-    }
-
-    public void BlacklistRelationship(Relationship rel)
-    {
-        var key = $"{rel.FromTable}|{rel.FromColumn}|{rel.ToTable}|{rel.ToColumn}";
-        _suggestedRelationships.RemoveAll(r => string.Equals($"{r.FromTable}|{r.FromColumn}|{r.ToTable}|{r.ToColumn}", key, StringComparison.OrdinalIgnoreCase));
-
-        var existing = _entries.FirstOrDefault(e => string.Equals(e.Key, key, StringComparison.OrdinalIgnoreCase));
-        if (existing != null)
-        {
-            existing.IsApproved = false;
-            existing.IsBlacklisted = true;
-        }
-        else
-        {
-            _entries.Add(new VirtualRelationshipEntry
-            {
-                FromTable = rel.FromTable,
-                FromColumn = rel.FromColumn,
-                ToTable = rel.ToTable,
-                ToColumn = rel.ToColumn,
-                IsNullable = rel.IsNullable,
-                Type = rel.Type,
-                ConfidenceScore = rel.ConfidenceScore,
-                MatchReason = rel.MatchReason,
-                IsApproved = false,
-                IsBlacklisted = true
-            });
-        }
-
-        SaveCurrentDatabaseEntries();
-        SyncActiveToSchema();
-    }
-
     public void DeleteRelationship(VirtualRelationshipEntry entry)
     {
         _entries.RemoveAll(e => string.Equals(e.Key, entry.Key, StringComparison.OrdinalIgnoreCase));
-        SaveCurrentDatabaseEntries();
-        SyncActiveToSchema();
-    }
-
-    public void UnblacklistRelationship(VirtualRelationshipEntry entry)
-    {
-        entry.IsBlacklisted = false;
-        entry.IsApproved = true;
         SaveCurrentDatabaseEntries();
         SyncActiveToSchema();
     }
@@ -1165,7 +656,6 @@ public class VirtualRelationshipService
                 foreach (var t in profile.DismissedLookupTables) _dismissedLookupTables.Add(t);
             }
 
-            _suggestedRelationships.Clear();
             DetectLookupTables();
             SyncActiveToSchema();
             OnNonRoutingTablesChanged?.Invoke();
@@ -1185,7 +675,6 @@ public class VirtualRelationshipService
 
         _activeProfileName = null;
         LoadCurrentDatabaseEntries();
-        _suggestedRelationships.Clear();
         DetectLookupTables();
         SyncActiveToSchema();
         OnNonRoutingTablesChanged?.Invoke();

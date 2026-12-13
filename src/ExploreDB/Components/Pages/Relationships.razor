@@ -219,10 +219,6 @@
                         class="tab-nav-btn @(ActiveTab == "active" ? "active-primary" : "text-muted") d-inline-flex align-items-center"
                         @onclick='() => ActiveTab = "active"'>
                     <span>Active Relationships</span>
-                    @if (ActiveVirtualCount > 0)
-                    {
-                        <span class="badge bg-primary bg-opacity-25 text-primary ms-1">@ActiveVirtualCount</span>
-                    }
                     <i class="bi bi-info-circle ms-1" 
                        style="font-size: 0.8rem; cursor: help; opacity: 0.85;" 
                        data-bs-tooltip="true" 
@@ -233,30 +229,8 @@
                 </button>
 
                 <button type="button" 
-                        class="tab-nav-btn @(ActiveTab == "suggested" ? "active-warning" : "text-muted") d-inline-flex align-items-center"
-                        @onclick='() => SwitchToSuggestedTab()'>
-                    <span>Suggested Keys</span>
-                    @if (VirtualRelationshipService.IsScanningSuggestions)
-                    {
-                        <span class="spinner-border spinner-border-sm text-warning ms-1" role="status" style="width: 0.75rem; height: 0.75rem;"></span>
-                    }
-                    else if (SuggestedCount > 0)
-                    {
-                        <span class="badge bg-warning bg-opacity-25 text-warning ms-1">@SuggestedCount</span>
-                    }
-                    <i class="bi bi-info-circle ms-1" 
-                       style="font-size: 0.8rem; cursor: help; opacity: 0.85;" 
-                       data-bs-tooltip="true" 
-                       data-bs-placement="bottom" 
-                       data-bs-html="true" 
-                       data-bs-title="<b>Suggested Relationships</b><br/>Candidate links discovered heuristically from column naming patterns and compatible data types. Verify and approve them to activate them." 
-                       title="Suggested Relationships: Candidate links discovered heuristically from column naming patterns and compatible data types. Verify and approve them to activate them."></i>
-                </button>
-
-                <button type="button" 
                         class="tab-nav-btn @(ActiveTab == "add" ? "active-success" : "text-muted") d-inline-flex align-items-center"
                         @onclick='() => ActiveTab = "add"'>
-                    <i class="bi bi-plus-lg me-1"></i>
                     <span>Add Custom Link</span>
                     <i class="bi bi-info-circle ms-1" 
                        style="font-size: 0.8rem; cursor: help; opacity: 0.85;" 
@@ -265,23 +239,6 @@
                        data-bs-html="true" 
                        data-bs-title="<b>Add Custom Link</b><br/>Manually define a logical relationship between any two tables and columns across your schema." 
                        title="Add Custom Link: Manually define a logical relationship between any two tables and columns across your schema."></i>
-                </button>
-
-                <button type="button" 
-                        class="tab-nav-btn @(ActiveTab == "blacklisted" ? "active-danger" : "text-muted") d-inline-flex align-items-center"
-                        @onclick='() => ActiveTab = "blacklisted"'>
-                    <span>Dismissed</span>
-                    @if (BlacklistedCount > 0)
-                    {
-                        <span class="badge bg-danger bg-opacity-25 text-danger ms-1">@BlacklistedCount</span>
-                    }
-                    <i class="bi bi-info-circle ms-1" 
-                       style="font-size: 0.8rem; cursor: help; opacity: 0.85;" 
-                       data-bs-tooltip="true" 
-                       data-bs-placement="bottom" 
-                       data-bs-html="true" 
-                       data-bs-title="<b>Dismissed Relationships</b><br/>Candidate relationships that were dismissed or rejected. ExploreDB will ignore them and never propose them again, but they can be restored here anytime." 
-                       title="Dismissed Relationships: Candidate relationships that were dismissed or rejected. ExploreDB will ignore them and never propose them again, but they can be restored here anytime."></i>
                 </button>
 
                 <button type="button" 
@@ -314,9 +271,9 @@
                         <div class="text-center py-5 text-muted">
                             <i class="bi bi-diagram-3 fs-1 text-secondary opacity-50 mb-2 d-block"></i>
                             <h6 class="fw-bold">No Active Virtual Relationships</h6>
-                            <p class="small mb-3">You can discover and approve candidates from <strong>Suggested Keys</strong> or create your own in <strong>Add Custom Link</strong>.</p>
-                            <button class="btn btn-sm btn-outline-warning" @onclick='() => SwitchToSuggestedTab()'>
-                                <i class="bi bi-magic me-1"></i> View Suggested Keys
+                            <p class="small mb-3">Create a custom logical link in <strong>Add Custom Link</strong> or import an existing relation profile.</p>
+                            <button class="btn btn-sm btn-outline-success" @onclick='() => ActiveTab = "add"'>
+                                <i class="bi bi-plus-lg me-1"></i> Add Custom Link
                             </button>
                         </div>
                     }
@@ -483,209 +440,6 @@
                         }
                     }
                 }
-                else if (ActiveTab == "suggested")
-                {
-                    @if (VirtualRelationshipService.IsScanningSuggestions)
-                    {
-                        <div class="text-center py-5">
-                            <div class="spinner-border text-warning mb-3" role="status" style="width: 2.8rem; height: 2.8rem;"></div>
-                            <h6 class="fw-bold text-warning mb-1">Scanning Schema for Relationship Candidates...</h6>
-                            <p class="small text-muted mb-0">Analyzing @(SchemaService.Tables?.Count ?? 0) tables and column naming conventions for candidate keys...</p>
-                        </div>
-                    }
-                    else if (SuggestedCount == 0)
-                    {
-                        <div class="text-center py-5 text-muted">
-                            <i class="bi bi-lightbulb fs-1 text-secondary opacity-50 mb-2 d-block"></i>
-                            <h6 class="fw-bold">No Suggested Keys Available</h6>
-                            <p class="small mb-3">All candidate relationships have either been approved, dismissed, or physical keys already exist.</p>
-                            <button class="btn btn-sm btn-outline-info" @onclick="() => RescanSuggestions()">
-                                <i class="bi bi-arrow-clockwise me-1"></i> Rescan Candidates Now
-                            </button>
-                        </div>
-                    }
-                    else
-                    {
-                        var suggestedEntries = VirtualRelationshipService.GetSuggestedRelationships();
-                        var filteredSuggested = suggestedEntries
-                            .Where(r => string.IsNullOrWhiteSpace(SuggestedTabSearch) ||
-                                        r.FromTable.Contains(SuggestedTabSearch, StringComparison.OrdinalIgnoreCase) ||
-                                        r.FromColumn.Contains(SuggestedTabSearch, StringComparison.OrdinalIgnoreCase) ||
-                                        r.ToTable.Contains(SuggestedTabSearch, StringComparison.OrdinalIgnoreCase) ||
-                                        r.ToColumn.Contains(SuggestedTabSearch, StringComparison.OrdinalIgnoreCase) ||
-                                        (r.MatchReason != null && r.MatchReason.Contains(SuggestedTabSearch, StringComparison.OrdinalIgnoreCase)))
-                            .ToList();
-
-                        var suggestedTotalCount = filteredSuggested.Count;
-                        var suggestedTotalPages = SuggestedPageSize > 0 ? Math.Max(1, (int)Math.Ceiling(suggestedTotalCount / (double)SuggestedPageSize)) : 1;
-                        if (SuggestedCurrentPage > suggestedTotalPages) SuggestedCurrentPage = suggestedTotalPages;
-                        if (SuggestedCurrentPage < 1) SuggestedCurrentPage = 1;
-
-                        var pagedSuggested = SuggestedPageSize > 0
-                            ? filteredSuggested.Skip((SuggestedCurrentPage - 1) * SuggestedPageSize).Take(SuggestedPageSize).ToList()
-                            : filteredSuggested;
-
-                        var suggestedStartIdx = suggestedTotalCount == 0 ? 0 : ((SuggestedCurrentPage - 1) * SuggestedPageSize) + 1;
-                        var suggestedEndIdx = Math.Min(SuggestedCurrentPage * SuggestedPageSize, suggestedTotalCount);
-
-                        <div class="d-flex justify-content-between align-items-center mb-3">
-                            <div class="position-relative" style="max-width: 400px; width: 100%;">
-                                <input class="form-control form-control-sm pe-4" 
-                                       placeholder="Search suggested relationships..." 
-                                       @bind="SuggestedTabSearch" 
-                                       @bind:event="oninput" 
-                                       style="background: var(--app-input-bg); color: var(--app-input-text); border-color: var(--app-input-border);" />
-                                <i class="bi bi-search position-absolute text-muted" style="right: 12px; top: 8px; pointer-events: none; font-size: 0.8rem;"></i>
-                            </div>
-                            <div class="d-flex align-items-center gap-3">
-                                <button class="btn btn-sm btn-outline-secondary py-1 px-2" title="Rescan database columns for suggestions" disabled="@VirtualRelationshipService.IsScanningSuggestions" @onclick="() => RescanSuggestions()">
-                                    @if (VirtualRelationshipService.IsScanningSuggestions)
-                                    {
-                                        <span class="spinner-border spinner-border-sm me-1" role="status" style="width: 0.75rem; height: 0.75rem;"></span>
-                                        <span>Scanning...</span>
-                                    }
-                                    else
-                                    {
-                                        <i class="bi bi-arrow-clockwise me-1"></i>
-                                        <span>Rescan</span>
-                                    }
-                                </button>
-                                <div class="d-flex align-items-center gap-1">
-                                    <span class="text-muted small">Show:</span>
-                                    <select class="form-select form-select-sm" style="width: 72px; min-width: 72px; height: 28px; font-size: 0.75rem; padding: 2px 24px 2px 8px; background-color: var(--app-input-bg); color: var(--app-input-text); border-color: var(--app-input-border); cursor: pointer;"
-                                            value="@SuggestedPageSize"
-                                            @onchange="(e) => { if (int.TryParse(e.Value?.ToString(), out var ps)) { SuggestedPageSize = ps; SuggestedCurrentPage = 1; } }">
-                                        <option value="10">10</option>
-                                        <option value="25">25</option>
-                                        <option value="50">50</option>
-                                        <option value="100">100</option>
-                                    </select>
-                                </div>
-                                <span class="text-muted small">
-                                    @if (suggestedTotalCount > 0)
-                                    {
-                                        <span>Showing @suggestedStartIdx-@suggestedEndIdx of @suggestedTotalCount</span>
-                                    }
-                                    else
-                                    {
-                                        <span>Showing 0 suggestions</span>
-                                    }
-                                </span>
-                            </div>
-                        </div>
-
-                        <div class="table-responsive">
-                            <table class="table table-hover align-middle small mb-0" style="color: var(--app-text);">
-                                <thead>
-                                    <tr class="text-muted" style="border-bottom: 2px solid var(--app-border);">
-                                        <th>Referencing (Child)</th>
-                                        <th>Referenced (Parent PK)</th>
-                                        <th>Confidence</th>
-                                        <th>Reason</th>
-                                        <th class="text-end">Actions</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    @foreach (var rel in pagedSuggested)
-                                    {
-                                        var key = $"{rel.FromTable}|{rel.FromColumn}|{rel.ToTable}|{rel.ToColumn}";
-                                        <tr style="border-bottom: 1px solid var(--app-border);">
-                                            <td>
-                                                @{ var (fromSchema, fromTable) = SplitSchemaAndTable(rel.FromTable, SchemaService); }
-                                                @if (!string.IsNullOrEmpty(fromSchema))
-                                                {
-                                                    <span class="text-muted fw-normal opacity-75">@fromSchema.</span>
-                                                }<span class="fw-bold text-info">@fromTable</span>
-                                                <span class="text-muted">.</span>
-                                                <span class="badge bg-secondary bg-opacity-25 text-light font-monospace">@rel.FromColumn</span>
-                                            </td>
-                                            <td>
-                                                @{ var (toSchema, toTable) = SplitSchemaAndTable(rel.ToTable, SchemaService); }
-                                                @if (!string.IsNullOrEmpty(toSchema))
-                                                {
-                                                    <span class="text-muted fw-normal opacity-75">@toSchema.</span>
-                                                }<span class="fw-bold text-success">@toTable</span>
-                                                <span class="text-muted">.</span>
-                                                <span class="badge bg-secondary bg-opacity-25 text-light font-monospace">@rel.ToColumn</span>
-                                            </td>
-                                            <td>
-                                                <span class="badge @(rel.ConfidenceScore >= 80 ? "bg-info bg-opacity-25 text-info" : "bg-warning bg-opacity-25 text-warning")">
-                                                    @rel.ConfidenceScore%
-                                                </span>
-                                            </td>
-                                            <td class="text-muted small" title="@rel.MatchReason">
-                                                @rel.MatchReason
-                                            </td>
-                                            <td class="text-end">
-                                                <div class="btn-group btn-group-sm">
-                                                    <button class="btn btn-outline-info" 
-                                                            disabled="@(VerifyingKey == key)" 
-                                                            @onclick="() => VerifyRelationship(rel)" 
-                                                            title="Test row integrity with sample data">
-                                                        @if (VerifyingKey == key)
-                                                        {
-                                                            <span class="spinner-border spinner-border-sm" role="status"></span>
-                                                        }
-                                                        else
-                                                        {
-                                                            <i class="bi bi-shield-check"></i>
-                                                        }
-                                                    </button>
-                                                    <button class="btn btn-success" 
-                                                            @onclick="() => ApproveRelationship(rel)" 
-                                                            title="Approve relationship (promotes to Active)">
-                                                        <i class="bi bi-check-lg"></i>
-                                                    </button>
-                                                    <button class="btn btn-outline-secondary" 
-                                                            @onclick="() => BlacklistRelationship(rel)" 
-                                                            title="Dismiss candidate">
-                                                        <i class="bi bi-x-lg"></i>
-                                                    </button>
-                                                </div>
-                                            </td>
-                                        </tr>
-                                    }
-                                </tbody>
-                            </table>
-                        </div>
-
-                        @if (suggestedTotalPages > 1)
-                        {
-                            <div class="d-flex justify-content-between align-items-center mt-3 pt-2" style="border-top: 1px solid var(--app-border);">
-                                <span class="text-muted small">Page @SuggestedCurrentPage of @suggestedTotalPages</span>
-                                <nav>
-                                    <ul class="pagination pagination-sm mb-0">
-                                        <li class="page-item @(SuggestedCurrentPage == 1 ? "disabled" : "")">
-                                            <button class="page-link" style="background-color: var(--app-surface-secondary); color: var(--app-text); border-color: var(--app-border);" @onclick="() => SuggestedCurrentPage = Math.Max(1, SuggestedCurrentPage - 1)">
-                                                <i class="bi bi-chevron-left"></i>
-                                            </button>
-                                        </li>
-                                        @for (int i = 1; i <= suggestedTotalPages; i++)
-                                        {
-                                            var pageNum = i;
-                                            if (suggestedTotalPages > 8 && (pageNum > 2 && pageNum < suggestedTotalPages - 1 && Math.Abs(pageNum - SuggestedCurrentPage) > 2))
-                                            {
-                                                if (pageNum == SuggestedCurrentPage - 3 || pageNum == SuggestedCurrentPage + 3)
-                                                {
-                                                    <li class="page-item disabled"><span class="page-link" style="background-color: var(--app-surface-secondary); color: var(--app-text-muted); border-color: var(--app-border);">...</span></li>
-                                                }
-                                                continue;
-                                            }
-                                            <li class="page-item @(pageNum == SuggestedCurrentPage ? "active" : "")">
-                                                <button class="page-link @(pageNum == SuggestedCurrentPage ? "bg-primary border-primary text-white" : "")" style="@(pageNum == SuggestedCurrentPage ? "" : "background-color: var(--app-surface-secondary); color: var(--app-text); border-color: var(--app-border);")" @onclick="() => SuggestedCurrentPage = pageNum">@pageNum</button>
-                                            </li>
-                                        }
-                                        <li class="page-item @(SuggestedCurrentPage == suggestedTotalPages ? "disabled" : "")">
-                                            <button class="page-link" style="background-color: var(--app-surface-secondary); color: var(--app-text); border-color: var(--app-border);" @onclick="() => SuggestedCurrentPage = Math.Min(suggestedTotalPages, SuggestedCurrentPage + 1)">
-                                                <i class="bi bi-chevron-right"></i>
-                                            </button>
-                                        </li>
-                                    </ul>
-                                </nav>
-                            </div>
-                        }
-                    }
-                }
                 else if (ActiveTab == "add")
                 {
                     <div class="p-3" style="max-width: 900px;">
@@ -701,7 +455,15 @@
                             <!-- Source Table & Column -->
                             <div class="col-md-6">
                                 <!-- Source Table or View -->
-                                <label class="form-label small fw-bold text-muted mb-1">Source (Child / Foreign Key Table or View)</label>
+                                <label class="form-label small fw-bold text-muted mb-1 d-inline-flex align-items-center gap-1">
+                                    <span>Source (Child / Foreign Key Table or View)</span>
+                                    <i class="bi bi-info-circle text-muted"
+                                       style="font-size: 0.8rem; cursor: help; opacity: 0.85;"
+                                       data-bs-tooltip="true"
+                                       data-bs-placement="top"
+                                       data-bs-html="true"
+                                       data-bs-title="<b>Source (Child / Foreign Key)</b><br/>The table or view that holds the reference column (e.g., <code>Orders</code> referencing <code>Customers</code>)."></i>
+                                </label>
                                 <div class="position-relative mb-3">
                                     <input class="form-control form-control-sm pe-4 text-truncate"
                                            @bind="CustomRelFromTableSearch"
@@ -763,7 +525,15 @@
                                 </div>
 
                                 <!-- Source Column -->
-                                <label class="form-label small fw-bold text-muted mb-1">Source Column (Foreign Key)</label>
+                                <label class="form-label small fw-bold text-muted mb-1 d-inline-flex align-items-center gap-1">
+                                    <span>Source Column (Foreign Key)</span>
+                                    <i class="bi bi-info-circle text-muted"
+                                       style="font-size: 0.8rem; cursor: help; opacity: 0.85;"
+                                       data-bs-tooltip="true"
+                                       data-bs-placement="top"
+                                       data-bs-html="true"
+                                       data-bs-title="<b>Source Column (Foreign Key)</b><br/>The column on the Source table or view that stores the matching parent key value (e.g., <code>Orders.CustomerID</code>)."></i>
+                                </label>
                                 <div class="position-relative">
                                     <input class="form-control form-control-sm pe-4 text-truncate"
                                            @bind="CustomRelFromColumnSearch"
@@ -832,7 +602,15 @@
                             <!-- Target Table & Column -->
                             <div class="col-md-6">
                                 <!-- Target Table or View -->
-                                <label class="form-label small fw-bold text-muted mb-1">Target (Parent / Primary Key Table or View)</label>
+                                <label class="form-label small fw-bold text-muted mb-1 d-inline-flex align-items-center gap-1">
+                                    <span>Target (Parent / Primary Key Table or View)</span>
+                                    <i class="bi bi-info-circle text-muted"
+                                       style="font-size: 0.8rem; cursor: help; opacity: 0.85;"
+                                       data-bs-tooltip="true"
+                                       data-bs-placement="top"
+                                       data-bs-html="true"
+                                       data-bs-title="<b>Target (Parent / Referenced)</b><br/>The lookup or master table or view being referenced (e.g., <code>Customers</code> referenced by <code>Orders</code>)."></i>
+                                </label>
                                 <div class="position-relative mb-3">
                                     <input class="form-control form-control-sm pe-4 text-truncate"
                                            @bind="CustomRelToTableSearch"
@@ -898,7 +676,15 @@
                                 </div>
 
                                 <!-- Target Column -->
-                                <label class="form-label small fw-bold text-muted mb-1">Target Column (Primary / Unique Key)</label>
+                                <label class="form-label small fw-bold text-muted mb-1 d-inline-flex align-items-center gap-1">
+                                    <span>Target Column (Primary / Unique Key)</span>
+                                    <i class="bi bi-info-circle text-muted"
+                                       style="font-size: 0.8rem; cursor: help; opacity: 0.85;"
+                                       data-bs-tooltip="true"
+                                       data-bs-placement="top"
+                                       data-bs-html="true"
+                                       data-bs-title="<b>Target Column (Primary / Unique Key)</b><br/>The matching ID or unique key column on the Target table or view (e.g., <code>Customers.CustomerID</code>)."></i>
+                                </label>
                                 <div class="position-relative">
                                     <input class="form-control form-control-sm pe-4 text-truncate"
                                            @bind="CustomRelToColumnSearch"
@@ -980,157 +766,6 @@
                             </div>
                         </div>
                     </div>
-                }
-                else if (ActiveTab == "blacklisted")
-                {
-                    @if (BlacklistedCount == 0)
-                    {
-                        <div class="text-center py-5 text-muted">
-                            <i class="bi bi-shield-slash fs-1 text-secondary opacity-50 mb-2 d-block"></i>
-                            <h6 class="fw-bold">No Dismissed Relationships</h6>
-                            <p class="small mb-0">Any candidate relationship you dismiss will appear here so you can restore it if needed.</p>
-                        </div>
-                    }
-                    else
-                    {
-                        var blacklistedEntries = VirtualRelationshipService.GetBlacklistedEntries();
-                        var dismissedTotalCount = blacklistedEntries.Count;
-                        var dismissedTotalPages = DismissedPageSize > 0 ? Math.Max(1, (int)Math.Ceiling(dismissedTotalCount / (double)DismissedPageSize)) : 1;
-                        if (DismissedCurrentPage > dismissedTotalPages) DismissedCurrentPage = dismissedTotalPages;
-                        if (DismissedCurrentPage < 1) DismissedCurrentPage = 1;
-
-                        var pagedDismissed = DismissedPageSize > 0
-                            ? blacklistedEntries.Skip((DismissedCurrentPage - 1) * DismissedPageSize).Take(DismissedPageSize).ToList()
-                            : blacklistedEntries;
-
-                        var dismissedStartIdx = dismissedTotalCount == 0 ? 0 : ((DismissedCurrentPage - 1) * DismissedPageSize) + 1;
-                        var dismissedEndIdx = Math.Min(DismissedCurrentPage * DismissedPageSize, dismissedTotalCount);
-
-                        <div class="d-flex justify-content-between align-items-center mb-3">
-                            <div></div>
-                            <div class="d-flex align-items-center gap-3">
-                                <div class="d-flex align-items-center gap-1">
-                                    <span class="text-muted small">Show:</span>
-                                    <select class="form-select form-select-sm" style="width: 72px; min-width: 72px; height: 28px; font-size: 0.75rem; padding: 2px 24px 2px 8px; background-color: var(--app-input-bg); color: var(--app-input-text); border-color: var(--app-input-border); cursor: pointer;"
-                                            value="@DismissedPageSize"
-                                            @onchange="(e) => { if (int.TryParse(e.Value?.ToString(), out var ps)) { DismissedPageSize = ps; DismissedCurrentPage = 1; } }">
-                                        <option value="10">10</option>
-                                        <option value="25">25</option>
-                                        <option value="50">50</option>
-                                        <option value="100">100</option>
-                                    </select>
-                                </div>
-                                <span class="text-muted small">
-                                    @if (dismissedTotalCount > 0)
-                                    {
-                                        <span>Showing @dismissedStartIdx-@dismissedEndIdx of @dismissedTotalCount</span>
-                                    }
-                                    else
-                                    {
-                                        <span>Showing 0 dismissed</span>
-                                    }
-                                </span>
-                            </div>
-                        </div>
-
-                        <div class="table-responsive">
-                            <table class="table table-hover align-middle small mb-0" style="color: var(--app-text);">
-                                <thead>
-                                    <tr class="text-muted" style="border-bottom: 2px solid var(--app-border);">
-                                        <th>From (Child)</th>
-                                        <th>To (Parent)</th>
-                                        <th>Type</th>
-                                        <th>Reason</th>
-                                        <th class="text-end">Actions</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    @foreach (var entry in pagedDismissed)
-                                    {
-                                        <tr style="border-bottom: 1px solid var(--app-border);">
-                                            <td>
-                                                @{ var (fromSchema, fromTable) = SplitSchemaAndTable(entry.FromTable, SchemaService); }
-                                                @if (!string.IsNullOrEmpty(fromSchema))
-                                                {
-                                                    <span class="text-muted fw-normal opacity-75">@fromSchema.</span>
-                                                }<span class="fw-bold text-info">@fromTable</span>
-                                                @if (SchemaService.IsViewObject(entry.FromTable))
-                                                {
-                                                    <span class="badge bg-info bg-opacity-25 text-info ms-1" style="font-size: 0.6rem;">VIEW</span>
-                                                }
-                                                <span class="text-muted">.</span>
-                                                <span class="badge bg-secondary bg-opacity-25 text-light font-monospace">@entry.FromColumn</span>
-                                            </td>
-                                            <td>
-                                                @{ var (toSchema, toTable) = SplitSchemaAndTable(entry.ToTable, SchemaService); }
-                                                @if (!string.IsNullOrEmpty(toSchema))
-                                                {
-                                                    <span class="text-muted fw-normal opacity-75">@toSchema.</span>
-                                                }<span class="fw-bold text-success">@toTable</span>
-                                                @if (SchemaService.IsViewObject(entry.ToTable))
-                                                {
-                                                    <span class="badge bg-info bg-opacity-25 text-info ms-1" style="font-size: 0.6rem;">VIEW</span>
-                                                }
-                                                <span class="text-muted">.</span>
-                                                <span class="badge bg-secondary bg-opacity-25 text-light font-monospace">@entry.ToColumn</span>
-                                            </td>
-                                            <td>
-                                                <span class="badge bg-secondary bg-opacity-25 text-secondary">
-                                                    @entry.Type.ToString()
-                                                </span>
-                                            </td>
-                                            <td class="text-muted small">
-                                                @entry.MatchReason
-                                            </td>
-                                            <td class="text-end">
-                                                <button class="btn btn-sm btn-outline-success" 
-                                                        @onclick="() => RestoreVirtualEntry(entry)" 
-                                                        title="Restore candidate to Suggested Keys">
-                                                    <i class="bi bi-arrow-counterclockwise me-1"></i> Restore
-                                                </button>
-                                            </td>
-                                        </tr>
-                                    }
-                                </tbody>
-                            </table>
-                        </div>
-
-                        @if (dismissedTotalPages > 1)
-                        {
-                            <div class="d-flex justify-content-between align-items-center mt-3 pt-2" style="border-top: 1px solid var(--app-border);">
-                                <span class="text-muted small">Page @DismissedCurrentPage of @dismissedTotalPages</span>
-                                <nav>
-                                    <ul class="pagination pagination-sm mb-0">
-                                        <li class="page-item @(DismissedCurrentPage == 1 ? "disabled" : "")">
-                                            <button class="page-link" style="background-color: var(--app-surface-secondary); color: var(--app-text); border-color: var(--app-border);" @onclick="() => DismissedCurrentPage = Math.Max(1, DismissedCurrentPage - 1)">
-                                                <i class="bi bi-chevron-left"></i>
-                                            </button>
-                                        </li>
-                                        @for (int i = 1; i <= dismissedTotalPages; i++)
-                                        {
-                                            var pageNum = i;
-                                            if (dismissedTotalPages > 8 && (pageNum > 2 && pageNum < dismissedTotalPages - 1 && Math.Abs(pageNum - DismissedCurrentPage) > 2))
-                                            {
-                                                if (pageNum == DismissedCurrentPage - 3 || pageNum == DismissedCurrentPage + 3)
-                                                {
-                                                    <li class="page-item disabled"><span class="page-link" style="background-color: var(--app-surface-secondary); color: var(--app-text-muted); border-color: var(--app-border);">...</span></li>
-                                                }
-                                                continue;
-                                            }
-                                            <li class="page-item @(pageNum == DismissedCurrentPage ? "active" : "")">
-                                                <button class="page-link @(pageNum == DismissedCurrentPage ? "bg-primary border-primary text-white" : "")" style="@(pageNum == DismissedCurrentPage ? "" : "background-color: var(--app-surface-secondary); color: var(--app-text); border-color: var(--app-border);")" @onclick="() => DismissedCurrentPage = pageNum">@pageNum</button>
-                                            </li>
-                                        }
-                                        <li class="page-item @(DismissedCurrentPage == dismissedTotalPages ? "disabled" : "")">
-                                            <button class="page-link" style="background-color: var(--app-surface-secondary); color: var(--app-text); border-color: var(--app-border);" @onclick="() => DismissedCurrentPage = Math.Min(dismissedTotalPages, DismissedCurrentPage + 1)">
-                                                <i class="bi bi-chevron-right"></i>
-                                            </button>
-                                        </li>
-                                    </ul>
-                                </nav>
-                            </div>
-                        }
-                    }
                 }
                 else if (ActiveTab == "lookups")
                 {
@@ -1398,16 +1033,7 @@
     private int ActiveCurrentPage = 1;
     private string ActiveTabSearch = "";
 
-    private int SuggestedPageSize = 10;
-    private int SuggestedCurrentPage = 1;
-    private string SuggestedTabSearch = "";
-
-    private int DismissedPageSize = 10;
-    private int DismissedCurrentPage = 1;
-
     private int ActiveVirtualCount => VirtualRelationshipService?.GetActiveVirtualEntries().Count ?? 0;
-    private int SuggestedCount => VirtualRelationshipService?.GetSuggestedRelationships().Count ?? 0;
-    private int BlacklistedCount => VirtualRelationshipService?.GetBlacklistedEntries().Count ?? 0;
     private string? ActiveProfileName => VirtualRelationshipService?.ActiveProfileName;
 
     // Profile state
@@ -1436,7 +1062,6 @@
     private string ActionLoadingMessage = "";
     private string? VerificationStatusMessage;
     private bool IsVerificationSuccess = false;
-    private string? VerifyingKey;
 
     // Custom relationship form
     private string CustomRelFromTable = "";
@@ -1479,22 +1104,10 @@
     protected override void OnInitialized()
     {
         VirtualRelationshipService.OnVirtualRelationshipsChanged += HandleRelationshipsChanged;
-        VirtualRelationshipService.OnScanningStateChanged += HandleScanningStateChanged;
         VirtualRelationshipService.OnNonRoutingTablesChanged += HandleNonRoutingTablesChanged;
         SchemaService.OnTablesLoaded += HandleSchemaUpdated;
         SchemaService.OnViewsLoaded += HandleSchemaUpdated;
         RefreshAvailableProfiles();
-
-        // Ensure suggestions are available if tables are loaded
-        if (SchemaService.Tables != null && SchemaService.Tables.Count > 0)
-        {
-            _ = VirtualRelationshipService.EnsureSuggestionsScannedAsync();
-        }
-    }
-
-    private void HandleScanningStateChanged()
-    {
-        _ = InvokeAsync(StateHasChanged);
     }
 
     private void HandleRelationshipsChanged()
@@ -1508,11 +1121,7 @@
 
     private void HandleSchemaUpdated()
     {
-        _ = InvokeAsync(async () =>
-        {
-            await VirtualRelationshipService.EnsureSuggestionsScannedAsync();
-            StateHasChanged();
-        });
+        _ = InvokeAsync(StateHasChanged);
     }
 
     private void RefreshAvailableProfiles()
@@ -1685,83 +1294,6 @@
         }
     }
 
-    private async Task SwitchToSuggestedTab()
-    {
-        ActiveTab = "suggested";
-        await VirtualRelationshipService.EnsureSuggestionsScannedAsync();
-    }
-
-    private async Task RescanSuggestions()
-    {
-        await VirtualRelationshipService.EnsureSuggestionsScannedAsync(forceRescan: true);
-        ProfileNotificationMessage = $"Rescanned candidate suggestions for {SchemaService.ActiveDatabase}.";
-        IsProfileNotificationSuccess = true;
-    }
-
-    private async Task VerifyRelationship(Relationship rel)
-    {
-        var key = $"{rel.FromTable}|{rel.FromColumn}|{rel.ToTable}|{rel.ToColumn}";
-        VerifyingKey = key;
-        IsProcessingAction = true;
-        ActionLoadingMessage = $"Verifying relationship integrity {FormatTableDisplay(rel.FromTable, SchemaService)}.{rel.FromColumn} -> {FormatTableDisplay(rel.ToTable, SchemaService)}.{rel.ToColumn}...";
-        VerificationStatusMessage = null;
-        StateHasChanged();
-        await Task.Yield();
-
-        try
-        {
-            var result = await VirtualRelationshipService.VerifyRelationshipAsync(rel);
-            IsVerificationSuccess = result.Success && !result.HasOrphans;
-            VerificationStatusMessage = result.Message;
-        }
-        finally
-        {
-            VerifyingKey = null;
-            IsProcessingAction = false;
-            StateHasChanged();
-        }
-    }
-
-    private async Task ApproveRelationship(Relationship rel)
-    {
-        IsProcessingAction = true;
-        ActionLoadingMessage = $"Approving relationship {FormatTableDisplay(rel.FromTable, SchemaService)}.{rel.FromColumn} -> {FormatTableDisplay(rel.ToTable, SchemaService)}.{rel.ToColumn}...";
-        StateHasChanged();
-        await Task.Yield();
-
-        try
-        {
-            VirtualRelationshipService.ApproveRelationship(rel);
-            VerificationStatusMessage = $"Approved relationship {FormatTableDisplay(rel.FromTable, SchemaService)}.{rel.FromColumn} -> {FormatTableDisplay(rel.ToTable, SchemaService)}.{rel.ToColumn}";
-            IsVerificationSuccess = true;
-        }
-        finally
-        {
-            IsProcessingAction = false;
-            StateHasChanged();
-        }
-    }
-
-    private async Task BlacklistRelationship(Relationship rel)
-    {
-        IsProcessingAction = true;
-        ActionLoadingMessage = $"Dismissing relationship {FormatTableDisplay(rel.FromTable, SchemaService)}.{rel.FromColumn} -> {FormatTableDisplay(rel.ToTable, SchemaService)}.{rel.ToColumn}...";
-        StateHasChanged();
-        await Task.Yield();
-
-        try
-        {
-            VirtualRelationshipService.BlacklistRelationship(rel);
-            VerificationStatusMessage = $"Dismissed relationship {FormatTableDisplay(rel.FromTable, SchemaService)}.{rel.FromColumn} -> {FormatTableDisplay(rel.ToTable, SchemaService)}.{rel.ToColumn}";
-            IsVerificationSuccess = false;
-        }
-        finally
-        {
-            IsProcessingAction = false;
-            StateHasChanged();
-        }
-    }
-
     private async Task DeleteVirtualEntry(VirtualRelationshipEntry entry)
     {
         IsProcessingAction = true;
@@ -1773,26 +1305,6 @@
         {
             VirtualRelationshipService.DeleteRelationship(entry);
             VerificationStatusMessage = null;
-        }
-        finally
-        {
-            IsProcessingAction = false;
-            StateHasChanged();
-        }
-    }
-
-    private async Task RestoreVirtualEntry(VirtualRelationshipEntry entry)
-    {
-        IsProcessingAction = true;
-        ActionLoadingMessage = $"Restoring relationship {FormatTableDisplay(entry.FromTable, SchemaService)}.{entry.FromColumn} -> {FormatTableDisplay(entry.ToTable, SchemaService)}.{entry.ToColumn}...";
-        StateHasChanged();
-        await Task.Yield();
-
-        try
-        {
-            VirtualRelationshipService.UnblacklistRelationship(entry);
-            VerificationStatusMessage = $"Restored relationship {FormatTableDisplay(entry.FromTable, SchemaService)}.{entry.FromColumn} -> {FormatTableDisplay(entry.ToTable, SchemaService)}.{entry.ToColumn}";
-            IsVerificationSuccess = true;
         }
         finally
         {
@@ -1863,8 +1375,6 @@
     private void ResetPagination()
     {
         ActiveCurrentPage = 1;
-        SuggestedCurrentPage = 1;
-        DismissedCurrentPage = 1;
     }
 
     private void ResetCustomRelForm()
@@ -2029,7 +1539,6 @@
     public void Dispose()
     {
         VirtualRelationshipService.OnVirtualRelationshipsChanged -= HandleRelationshipsChanged;
-        VirtualRelationshipService.OnScanningStateChanged -= HandleScanningStateChanged;
         VirtualRelationshipService.OnNonRoutingTablesChanged -= HandleNonRoutingTablesChanged;
         SchemaService.OnTablesLoaded -= HandleSchemaUpdated;
         SchemaService.OnViewsLoaded -= HandleSchemaUpdated;
