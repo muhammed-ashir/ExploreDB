@@ -8872,6 +8872,48 @@ window.positionContextMenu = function (elOrId, x, y) {
     el.style.visibility = 'visible';
 };
 
+window.computeAnchoredPopoverPosition = function (anchorId, popoverId, focusInputId) {
+    var anchor = document.getElementById(anchorId);
+    var popover = document.getElementById(popoverId);
+    if (!anchor || !popover) return null;
+
+    var anchorRect = anchor.getBoundingClientRect();
+    var popRect = popover.getBoundingClientRect();
+    var vh = window.innerHeight;
+    var vw = window.innerWidth;
+
+    var top = anchorRect.bottom + 6;
+    if (top + popRect.height > vh - 10) {
+        var flippedTop = anchorRect.top - popRect.height - 6;
+        top = flippedTop >= 10 ? flippedTop : Math.max(10, vh - popRect.height - 10);
+    }
+
+    var left = anchorRect.right - popRect.width;
+    if (left < 10) {
+        left = 10;
+    } else if (left + popRect.width > vw - 10) {
+        left = Math.max(10, vw - popRect.width - 10);
+    }
+
+    top = Math.round(top);
+    left = Math.round(left);
+    popover.style.top = top + 'px';
+    popover.style.left = left + 'px';
+    popover.style.visibility = 'visible';
+
+    if (focusInputId) {
+        var input = document.getElementById(focusInputId);
+        if (input) {
+            input.focus();
+            if (typeof input.select === 'function') {
+                input.select();
+            }
+        }
+    }
+
+    return [top, left];
+};
+
 window.initSpDebuggerGutter = function (editorId, dotNetHelper) {
     function tryAttach() {
         var editors = (window.blazorMonaco && window.blazorMonaco.editors) ? window.blazorMonaco.editors : [];

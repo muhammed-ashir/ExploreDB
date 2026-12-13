@@ -72,9 +72,12 @@
                             }
                         </div>
                     </th>
-                    @for (int dIdx = 0; dIdx < _columnOrder.Count; dIdx++)
+                    @{
+                        var visibleCols = GetVisibleColumnOrder();
+                    }
+                    @for (int dIdx = 0; dIdx < visibleCols.Count; dIdx++)
                     {
-                        int actualCol = _columnOrder[dIdx];
+                        int actualCol = visibleCols[dIdx];
                         var col = Columns[actualCol];
                         int localCol = actualCol;
                         bool isColSelected = IsColumnFullySelected(localCol);
@@ -134,7 +137,7 @@
                 @if (topSpacerHeight > 0)
                 {
                     <tr style="height: @(topSpacerHeight)px; pointer-events: none;">
-                        <td colspan="@(Columns.Count + 1)" style="padding: 0; border: none; height: @(topSpacerHeight)px;"></td>
+                        <td colspan="@(visibleCols.Count + 1)" style="padding: 0; border: none; height: @(topSpacerHeight)px;"></td>
                     </tr>
                 }
                 @for (int i = startIndex; i < endIndex; i++)
@@ -161,9 +164,9 @@
                                 @(displayIndex + 1)
                             }
                         </td>
-                        @for (int dIdx = 0; dIdx < _columnOrder.Count; dIdx++)
+                        @for (int dIdx = 0; dIdx < visibleCols.Count; dIdx++)
                         {
-                            int actualCol = _columnOrder[dIdx];
+                            int actualCol = visibleCols[dIdx];
                             var col = Columns[actualCol];
                             int localCol = actualCol;
                             string? val;
@@ -262,13 +265,13 @@
                 @if (bottomSpacerHeight > 0)
                 {
                     <tr style="height: @(bottomSpacerHeight)px; pointer-events: none;">
-                        <td colspan="@(Columns.Count + 1)" style="padding: 0; border: none; height: @(bottomSpacerHeight)px;"></td>
+                        <td colspan="@(visibleCols.Count + 1)" style="padding: 0; border: none; height: @(bottomSpacerHeight)px;"></td>
                     </tr>
                 }
                 @if (ActiveRowCount == 0)
                 {
                     <tr>
-                        <td colspan="@(Columns.Count + 1)" class="text-center text-muted py-4">
+                        <td colspan="@(visibleCols.Count + 1)" class="text-center text-muted py-4">
                             No matching records found.
                         </td>
                     </tr>
@@ -392,6 +395,39 @@ else
                 </button>
             }
             <div class="dropdown-divider my-1" style="border-top-color: var(--app-border);"></div>
+            @if (IsColumnContextMenu && Columns.Count > 0)
+            {
+                bool isMultiColHide = _contextMenuColumnIndex.HasValue &&
+                                      SelectedEntireCols.Count > 1 &&
+                                      SelectedEntireCols.Contains(_contextMenuColumnIndex.Value);
+                int hideTargetCount = isMultiColHide ? SelectedEntireCols.Count(IsColumnVisible) : 1;
+                bool canHideTarget = VisibleColumnCount > hideTargetCount && hideTargetCount > 0;
+                <div class="dropdown-divider my-1" style="border-top-color: var(--app-border);"></div>
+                <button class="dropdown-item px-3 py-1 d-flex align-items-center gap-2 grid-ctx-btn @(canHideTarget ? "" : "opacity-50")"
+                        type="button"
+                        disabled="@(!canHideTarget)"
+                        title="@(canHideTarget ? (isMultiColHide ? "Hide selected columns" : "Hide column") : "At least one column must remain visible")"
+                        @onclick="HideContextColumnAsync">
+                    <i class="bi bi-eye-slash text-muted"></i>
+                    <span>@(isMultiColHide ? "Hide Selected Columns" : "Hide Column")</span>
+                </button>
+                <button class="dropdown-item px-3 py-1 d-flex align-items-center gap-2 grid-ctx-btn"
+                        type="button"
+                        @onmousedown:stopPropagation="true"
+                        @onclick="ChooseColumnsAsync">
+                    <i class="bi bi-layout-three-columns text-muted"></i>
+                    <span>Choose Columns...</span>
+                </button>
+                @if (HasHiddenColumns)
+                {
+                    <button class="dropdown-item px-3 py-1 d-flex align-items-center gap-2 grid-ctx-btn"
+                            type="button"
+                            @onclick="ShowAllColumnsAsync">
+                        <i class="bi bi-eye text-muted"></i>
+                        <span>Show All Columns (@Columns.Count)</span>
+                    </button>
+                }
+            }
             @if (IsColumnContextMenu && IsColumnOrderModified)
             {
                 <div class="dropdown-divider my-1" style="border-top-color: var(--app-border);"></div>
@@ -709,6 +745,9 @@ else
     [Parameter]
     public EventCallback<(int ResultSetIndex, int ColumnIndex, string ColumnName)> OnSearchColumnRequested { get; set; }
 
+    [Parameter]
+    public EventCallback<int> OnChooseColumnsRequested { get; set; }
+
     private bool IsTextDefinition =>
         Columns.Count == 1 &&
         Columns[0].Equals("Text", StringComparison.OrdinalIgnoreCase) &&
@@ -844,6 +883,29 @@ else
     private object? AggMax = null;
     private List<string> Columns = new();
     private List<int> _columnOrder = new();
+    private readonly HashSet<int> _fallbackHiddenColumns = new();
+
+    private HashSet<int> ActiveHiddenColumns => _tableStore?.HiddenColumnIndices ?? _fallbackHiddenColumns;
+
+    private bool IsColumnVisible(int colIndex)
+        => (uint)colIndex < (uint)Columns.Count && !ActiveHiddenColumns.Contains(colIndex);
+
+    private bool HasHiddenColumns => VisibleColumnCount < Columns.Count;
+
+    private int VisibleColumnCount
+    {
+        get
+        {
+            int total = Columns.Count;
+            if (total == 0 || ActiveHiddenColumns.Count == 0) return total;
+            int hidden = 0;
+            foreach (int idx in ActiveHiddenColumns)
+            {
+                if ((uint)idx < (uint)total) hidden++;
+            }
+            return total - hidden;
+        }
+    }
 
     private void EnsureColumnOrderInitialized()
     {
@@ -852,6 +914,13 @@ else
             _columnOrder.Clear();
             return;
         }
+
+        if (_tableStore != null)
+        {
+            _columnOrder = _tableStore.EnsureColumnOrder();
+            return;
+        }
+
         if (_columnOrder.Count != Columns.Count)
         {
             var seen = new HashSet<int>();
@@ -871,6 +940,26 @@ else
         }
     }
 
+    private List<int> GetVisibleColumnOrder()
+    {
+        EnsureColumnOrderInitialized();
+        if (ActiveHiddenColumns.Count == 0)
+        {
+            return _columnOrder.ToList();
+        }
+
+        var visible = new List<int>(_columnOrder.Count);
+        for (int i = 0; i < _columnOrder.Count; i++)
+        {
+            int colIdx = _columnOrder[i];
+            if (!ActiveHiddenColumns.Contains(colIdx))
+            {
+                visible.Add(colIdx);
+            }
+        }
+        return visible;
+    }
+
     private bool IsColumnOrderModified
     {
         get
@@ -886,21 +975,35 @@ else
 
     private int GetVisualColumnIndex(int rawColIndex)
     {
-        int vis = _columnOrder.IndexOf(rawColIndex);
-        return vis >= 0 ? vis : rawColIndex;
+        var visibleCols = GetVisibleColumnOrder();
+        int vis = visibleCols.IndexOf(rawColIndex);
+        return vis >= 0 ? vis : 0;
     }
 
     [JSInvokable]
     public void MoveColumnToSlot(int fromVisualIndex, int dropSlot)
     {
-        if ((uint)fromVisualIndex >= (uint)_columnOrder.Count) return;
-        dropSlot = Math.Clamp(dropSlot, 0, _columnOrder.Count);
+        if (_tableStore != null)
+        {
+            if (_tableStore.MoveVisibleColumnToSlot(fromVisualIndex, dropSlot))
+            {
+                _columnOrder = _tableStore.EnsureColumnOrder();
+                StateHasChanged();
+            }
+            return;
+        }
+
+        var visible = GetVisibleColumnOrder();
+        if ((uint)fromVisualIndex >= (uint)visible.Count) return;
+        dropSlot = Math.Clamp(dropSlot, 0, visible.Count);
         if (dropSlot == fromVisualIndex || dropSlot == fromVisualIndex + 1) return;
 
-        int movingCol = _columnOrder[fromVisualIndex];
-        _columnOrder.RemoveAt(fromVisualIndex);
-        int insertIdx = Math.Clamp(dropSlot > fromVisualIndex ? dropSlot - 1 : dropSlot, 0, _columnOrder.Count);
-        _columnOrder.Insert(insertIdx, movingCol);
+        int movingCol = visible[fromVisualIndex];
+        _columnOrder.Remove(movingCol);
+        int insertAt = dropSlot >= visible.Count
+            ? _columnOrder.IndexOf(visible[^1]) + 1
+            : _columnOrder.IndexOf(visible[dropSlot]);
+        _columnOrder.Insert(Math.Clamp(insertAt, 0, _columnOrder.Count), movingCol);
         StateHasChanged();
     }
 
@@ -908,6 +1011,98 @@ else
     {
         HideContextMenu();
         _columnOrder = Enumerable.Range(0, Columns.Count).ToList();
+        if (_tableStore != null)
+        {
+            _tableStore.ColumnOrder = _columnOrder.ToList();
+        }
+        StateHasChanged();
+    }
+
+    private void HideContextColumnAsync()
+    {
+        var targets = new List<int>();
+        if (_contextMenuColumnIndex.HasValue &&
+            SelectedEntireCols.Count > 1 &&
+            SelectedEntireCols.Contains(_contextMenuColumnIndex.Value))
+        {
+            targets.AddRange(SelectedEntireCols.Where(IsColumnVisible));
+        }
+        else if (_contextMenuColumnIndex.HasValue && IsColumnVisible(_contextMenuColumnIndex.Value))
+        {
+            targets.Add(_contextMenuColumnIndex.Value);
+        }
+
+        HideContextMenu();
+        if (targets.Count == 0 || VisibleColumnCount <= targets.Count) return;
+
+        if (_tableStore != null)
+        {
+            _tableStore.HideColumns(targets);
+        }
+        else
+        {
+            foreach (int col in targets)
+            {
+                _fallbackHiddenColumns.Add(col);
+            }
+            ApplyColumnVisibilityUpdate();
+        }
+    }
+
+    private async Task ChooseColumnsAsync()
+    {
+        HideContextMenu();
+        if (OnChooseColumnsRequested.HasDelegate)
+        {
+            await OnChooseColumnsRequested.InvokeAsync(ResultSetIndex);
+        }
+    }
+
+    private void ShowAllColumnsAsync()
+    {
+        HideContextMenu();
+        if (_tableStore != null)
+        {
+            _tableStore.ShowAllColumns();
+        }
+        else if (_fallbackHiddenColumns.Count > 0)
+        {
+            _fallbackHiddenColumns.Clear();
+            ApplyColumnVisibilityUpdate();
+        }
+    }
+
+    private void HandleColumnVisibilityChanged()
+    {
+        _ = InvokeAsync(() =>
+        {
+            if (_disposed) return;
+            ApplyColumnVisibilityUpdate();
+        });
+    }
+
+    private void ApplyColumnVisibilityUpdate()
+    {
+        if (ActiveHiddenColumns.Count > 0)
+        {
+            SelectedEntireCols.RemoveWhere(c => !IsColumnVisible(c));
+            SelectedCells.RemoveWhere(cell => !IsColumnVisible(cell.Col));
+
+            if (!string.IsNullOrEmpty(ActiveAggregateColumn) &&
+                !GetVisibleColumnOrder().Any(c => Columns[c].Equals(ActiveAggregateColumn, StringComparison.OrdinalIgnoreCase)))
+            {
+                ActiveAggregateColumn = null;
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(SearchTerm) &&
+            (!SearchResultSetIndex.HasValue || SearchResultSetIndex.Value == ResultSetIndex))
+        {
+            ApplyFilter();
+        }
+
+        _renderedFirstVisible = -1;
+        _lastComputedCount = -1;
         StateHasChanged();
     }
 
@@ -1245,6 +1440,7 @@ else
             _columnWidths.Clear();
             _columnRestoreWidths.Clear();
             _columnOrder.Clear();
+            _fallbackHiddenColumns.Clear();
             _sortedIndices = null;
             _filteredIndices = null;
             SortColumn = null;
@@ -1257,11 +1453,13 @@ else
             if (_subscribedTable != null)
             {
                 _subscribedTable.OnRowsUpdated -= HandleTableRowsUpdated;
+                _subscribedTable.OnColumnVisibilityChanged -= HandleColumnVisibilityChanged;
             }
             _subscribedTable = nextTable;
             if (_subscribedTable != null)
             {
                 _subscribedTable.OnRowsUpdated += HandleTableRowsUpdated;
+                _subscribedTable.OnColumnVisibilityChanged += HandleColumnVisibilityChanged;
             }
         }
 
@@ -1795,7 +1993,8 @@ else
         }
 
         int? targetCol = SearchColumnIndex;
-        if (targetCol.HasValue && (uint)targetCol.Value >= (uint)Columns.Count)
+        var hiddenSnapshot = ActiveHiddenColumns.Count > 0 ? new HashSet<int>(ActiveHiddenColumns) : null;
+        if (targetCol.HasValue && ((uint)targetCol.Value >= (uint)Columns.Count || (hiddenSnapshot != null && hiddenSnapshot.Contains(targetCol.Value))))
         {
             _filteredIndices = Array.Empty<int>();
             UpdateViewIndices();
@@ -1820,7 +2019,7 @@ else
                 {
                     try
                     {
-                        var indices = table.BuildFilteredIndices(term, caseSens, wholeWord, exact, scopedCol, token);
+                        var indices = table.BuildFilteredIndices(term, caseSens, wholeWord, exact, scopedCol, token, hiddenSnapshot);
                         if (token.IsCancellationRequested) return;
                         _ = InvokeAsync(() =>
                         {
@@ -1838,7 +2037,7 @@ else
             }
 
             _filteredIndices = _tableStore.BuildFilteredIndices(
-                SearchTerm, SearchCaseSensitive, SearchMatchWholeWord, SearchExactMatch, targetCol);
+                SearchTerm, SearchCaseSensitive, SearchMatchWholeWord, SearchExactMatch, targetCol, default, hiddenSnapshot);
             UpdateViewIndices();
             return;
         }
@@ -1854,6 +2053,7 @@ else
             bool matched = false;
             for (int c = startCol; c < endCol; c++)
             {
+                if (hiddenSnapshot != null && hiddenSnapshot.Contains(c)) continue;
                 var val = GetRawCellValue(i, c, Columns[c]);
                 if (val == null) continue;
                 var str = FormatCellValue(val, c);
@@ -2051,8 +2251,9 @@ else
     {
         if (!HasAnySelection) return false;
         if (_isAllSelected || SelectedEntireRows.Contains(actualRowIndex)) return true;
-        if (Columns.Count == 0) return false;
-        for (int c = 0; c < Columns.Count; c++)
+        var visibleCols = GetVisibleColumnOrder();
+        if (visibleCols.Count == 0) return false;
+        foreach (int c in visibleCols)
         {
             if (!IsCellSelected(actualRowIndex, c)) return false;
         }
@@ -2171,17 +2372,20 @@ else
             {
                 int startD = Math.Max(0, Math.Min(prevDisplay, curDisplay));
                 int endD = Math.Min(ActiveRowCount - 1, Math.Max(prevDisplay, curDisplay));
-                int prevVisCol = GetVisualColumnIndex(prevAnchorCol);
-                int curVisCol = GetVisualColumnIndex(colIndex);
+                var visibleCols = GetVisibleColumnOrder();
+                int prevVisCol = visibleCols.IndexOf(prevAnchorCol);
+                int curVisCol = visibleCols.IndexOf(colIndex);
+                if (prevVisCol < 0) prevVisCol = 0;
+                if (curVisCol < 0) curVisCol = 0;
                 int startVisC = Math.Max(0, Math.Min(prevVisCol, curVisCol));
-                int endVisC = Math.Min(_columnOrder.Count - 1, Math.Max(prevVisCol, curVisCol));
+                int endVisC = Math.Min(visibleCols.Count - 1, Math.Max(prevVisCol, curVisCol));
 
                 for (int d = startD; d <= endD; d++)
                 {
                     int r = GetActualRowIndex(d);
                     for (int vc = startVisC; vc <= endVisC; vc++)
                     {
-                        SelectedCells.Add((r, _columnOrder[vc]));
+                        SelectedCells.Add((r, visibleCols[vc]));
                     }
                 }
             }
@@ -2220,11 +2424,14 @@ else
             int prevCol = _lastSelectedCell.Col;
             ClearCellSelection();
 
-            int prevVisCol = GetVisualColumnIndex(prevCol);
-            int curVisCol = GetVisualColumnIndex(colIndex);
+            var visibleCols = GetVisibleColumnOrder();
+            int prevVisCol = visibleCols.IndexOf(prevCol);
+            int curVisCol = visibleCols.IndexOf(colIndex);
+            if (prevVisCol < 0) prevVisCol = 0;
+            if (curVisCol < 0) curVisCol = 0;
             int startVisC = Math.Max(0, Math.Min(prevVisCol, curVisCol));
-            int endVisC = Math.Min(_columnOrder.Count - 1, Math.Max(prevVisCol, curVisCol));
-            for (int vc = startVisC; vc <= endVisC; vc++) SelectedEntireCols.Add(_columnOrder[vc]);
+            int endVisC = Math.Min(visibleCols.Count - 1, Math.Max(prevVisCol, curVisCol));
+            for (int vc = startVisC; vc <= endVisC; vc++) SelectedEntireCols.Add(visibleCols[vc]);
             _lastSelectedCell = (0, colIndex);
         }
         else
@@ -2381,7 +2588,7 @@ else
         QueryResultTable? TableStore,
         List<IDictionary<string, object>>? LegacyRows,
         List<string> Columns,
-        List<int> ColumnOrder,
+        List<int> VisibleColumnOrder,
         int[]? ViewIndices,
         int TotalDataCount,
         int ActiveRowCount);
@@ -2401,10 +2608,8 @@ else
         int total = tableStore?.RowCount ?? legacyRows!.Count;
         var viewIndices = _viewIndices;
         int active = viewIndices != null ? viewIndices.Length : total;
-        var colOrder = _columnOrder.Count == Columns.Count
-            ? _columnOrder.ToList()
-            : Enumerable.Range(0, Columns.Count).ToList();
-        return new GridDataSnapshot(tableStore, legacyRows, Columns.ToList(), colOrder, viewIndices, total, active);
+        var visibleCols = GetVisibleColumnOrder();
+        return new GridDataSnapshot(tableStore, legacyRows, Columns.ToList(), visibleCols, viewIndices, total, active);
     }
 
     private static object? GetSnapshotRawCellValue(GridDataSnapshot snap, int actualRowIndex, int colIndex)
@@ -2454,15 +2659,13 @@ else
 
     private static List<int> ResolveTargetColumns(
         int colCount,
-        List<int>? columnOrder,
+        List<int>? visibleColumnOrder,
         bool isAllSelected,
         List<int> selectedCols,
         List<int> selectedRows,
         List<(int Row, int Col)> selectedCells)
     {
-        var orderedCols = (columnOrder != null && columnOrder.Count == colCount)
-            ? columnOrder
-            : Enumerable.Range(0, colCount).ToList();
+        var orderedCols = visibleColumnOrder ?? Enumerable.Range(0, colCount).ToList();
 
         if (isAllSelected || selectedRows.Count > 0)
         {
@@ -2683,7 +2886,7 @@ else
             return;
         }
 
-        var targetCols = ResolveTargetColumns(snap.Columns.Count, snap.ColumnOrder, isAll, colsSelected, rowsSelected, cellsSelected);
+        var targetCols = ResolveTargetColumns(snap.Columns.Count, snap.VisibleColumnOrder, isAll, colsSelected, rowsSelected, cellsSelected);
         if (targetCols.Count == 0) return;
 
         bool allDisplayRows = isAll || colsSelected.Count > 0;
@@ -2712,7 +2915,7 @@ else
                 return;
             }
 
-            string summary = FormatCopySummary(result, snap.Columns.Count, colsSelected.Count > 0, includeHeaders);
+            string summary = FormatCopySummary(result, snap.VisibleColumnOrder.Count, colsSelected.Count > 0, includeHeaders);
             ShowCopyFeedback(
                 summary,
                 result.WasCapped ? 7000 : 4000,
@@ -2811,12 +3014,10 @@ else
         int anchorRow = _lastSelectedCell.Row;
         string tableName = ResolveTargetTableName();
 
-        var targetCols = ResolveTargetColumns(snap.Columns.Count, snap.ColumnOrder, isAll, colsSelected, rowsSelected, cellsSelected);
+        var targetCols = ResolveTargetColumns(snap.Columns.Count, snap.VisibleColumnOrder, isAll, colsSelected, rowsSelected, cellsSelected);
         if (targetCols.Count == 0)
         {
-            targetCols = snap.ColumnOrder.Count == snap.Columns.Count
-                ? snap.ColumnOrder.ToList()
-                : Enumerable.Range(0, snap.Columns.Count).ToList();
+            targetCols = snap.VisibleColumnOrder.ToList();
         }
 
         bool allDisplayRows = isAll || colsSelected.Count > 0;
@@ -3235,18 +3436,19 @@ else
         bool allDisplayRows;
         bool fromCellsOnly = false;
 
+        var visibleSet = snap.VisibleColumnOrder.ToHashSet();
         if (isColumnMenu || colsSelected.Count > 0 || (cellsSelected.Count == 0 && rowsSelected.Count == 0 && !isAll && !string.IsNullOrEmpty(contextCol)))
         {
             targetCols = colsSelected.Count > 0
-                ? colsSelected.Where(c => (uint)c < (uint)snap.Columns.Count).Distinct().OrderBy(c => c).ToList()
-                : (resolvedContextColIdx >= 0 ? new List<int> { resolvedContextColIdx } : new List<int>());
+                ? colsSelected.Where(visibleSet.Contains).Distinct().OrderBy(c => c).ToList()
+                : (resolvedContextColIdx >= 0 && visibleSet.Contains(resolvedContextColIdx) ? new List<int> { resolvedContextColIdx } : new List<int>());
             allDisplayRows = true;
         }
         else if (cellsSelected.Count > 0)
         {
             targetCols = cellsSelected
                 .Select(x => x.Col)
-                .Where(c => (uint)c < (uint)snap.Columns.Count)
+                .Where(visibleSet.Contains)
                 .Distinct()
                 .OrderBy(c => c)
                 .ToList();
@@ -3255,8 +3457,10 @@ else
         }
         else if (rowsSelected.Count > 0 || isAll)
         {
-            int fallbackCol = resolvedContextColIdx >= 0 ? resolvedContextColIdx : 0;
-            targetCols = new List<int> { fallbackCol };
+            int fallbackCol = resolvedContextColIdx >= 0 && visibleSet.Contains(resolvedContextColIdx)
+                ? resolvedContextColIdx
+                : (snap.VisibleColumnOrder.Count > 0 ? snap.VisibleColumnOrder[0] : -1);
+            targetCols = fallbackCol >= 0 ? new List<int> { fallbackCol } : new List<int>();
             allDisplayRows = isAll;
         }
         else
@@ -3467,12 +3671,10 @@ else
     {
         if (_tableStore != null && !_tableStore.IsComplete) return;
         int rowCount = ActiveRowCount;
-        if (rowCount == 0 || Columns.Count == 0) return;
+        var colOrderSnapshot = GetVisibleColumnOrder();
+        if (rowCount == 0 || Columns.Count == 0 || colOrderSnapshot.Count == 0) return;
 
         var colsSnapshot = Columns.ToList();
-        var colOrderSnapshot = _columnOrder.Count == colsSnapshot.Count
-            ? _columnOrder.ToList()
-            : Enumerable.Range(0, colsSnapshot.Count).ToList();
 
         IsExporting = true;
         _exportCts = new CancellationTokenSource();
@@ -3562,12 +3764,10 @@ else
     {
         if (_tableStore != null && !_tableStore.IsComplete) return;
         int rowCount = ActiveRowCount;
-        if (rowCount == 0 || Columns.Count == 0) return;
+        var colOrderSnapshot = GetVisibleColumnOrder();
+        if (rowCount == 0 || Columns.Count == 0 || colOrderSnapshot.Count == 0) return;
 
         var colsSnapshot = Columns.ToList();
-        var colOrderSnapshot = _columnOrder.Count == colsSnapshot.Count
-            ? _columnOrder.ToList()
-            : Enumerable.Range(0, colsSnapshot.Count).ToList();
 
         IsExporting = true;
         _exportCts = new CancellationTokenSource();
@@ -4015,6 +4215,7 @@ else
         if (_subscribedTable != null)
         {
             _subscribedTable.OnRowsUpdated -= HandleTableRowsUpdated;
+            _subscribedTable.OnColumnVisibilityChanged -= HandleColumnVisibilityChanged;
             _subscribedTable = null;
         }
         if (!string.IsNullOrEmpty(_activePdfBlobUrl))

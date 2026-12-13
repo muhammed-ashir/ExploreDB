@@ -54,11 +54,238 @@ public class QueryResultTable : IEnumerable<object>
     private bool _isComplete = false;
 
     public event Action? OnRowsUpdated;
+    public event Action? OnColumnVisibilityChanged;
+
+    public HashSet<int> HiddenColumnIndices { get; } = new();
+    public List<int>? ColumnOrder { get; set; }
 
     public IReadOnlyList<string> Columns => _columns;
     public IReadOnlyList<string> ColumnTypes => _columnTypes;
 
     public int RowCount => Volatile.Read(ref _committedRowCount);
+
+    public int VisibleColumnCount
+    {
+        get
+        {
+            int total = _columns.Count;
+            if (total == 0 || HiddenColumnIndices.Count == 0) return total;
+            int hidden = 0;
+            foreach (int idx in HiddenColumnIndices)
+            {
+                if ((uint)idx < (uint)total) hidden++;
+            }
+            return total - hidden;
+        }
+    }
+
+    public bool HasHiddenColumns => VisibleColumnCount < _columns.Count;
+
+    public bool IsColumnVisible(int colIndex)
+        => (uint)colIndex < (uint)_columns.Count && !HiddenColumnIndices.Contains(colIndex);
+
+    public bool CanHideColumn(int colIndex)
+        => IsColumnVisible(colIndex) && VisibleColumnCount > 1;
+
+    public bool SetColumnVisible(int colIndex, bool isVisible)
+    {
+        if ((uint)colIndex >= (uint)_columns.Count)
+            return false;
+
+        if (!isVisible)
+        {
+            if (HiddenColumnIndices.Contains(colIndex) || VisibleColumnCount <= 1)
+                return false;
+
+            HiddenColumnIndices.Add(colIndex);
+        }
+        else if (!HiddenColumnIndices.Remove(colIndex))
+        {
+            return false;
+        }
+
+        OnColumnVisibilityChanged?.Invoke();
+        return true;
+    }
+
+    public bool HideColumns(IEnumerable<int> colIndices)
+    {
+        if (_columns.Count <= 1 || colIndices == null)
+            return false;
+
+        int remainingVisible = VisibleColumnCount;
+        bool changed = false;
+        foreach (int colIndex in colIndices)
+        {
+            if (remainingVisible <= 1) break;
+            if ((uint)colIndex < (uint)_columns.Count && HiddenColumnIndices.Add(colIndex))
+            {
+                remainingVisible--;
+                changed = true;
+            }
+        }
+
+        if (changed)
+            OnColumnVisibilityChanged?.Invoke();
+        return changed;
+    }
+
+    public bool ShowAllColumns()
+    {
+        if (HiddenColumnIndices.Count == 0)
+            return false;
+
+        HiddenColumnIndices.Clear();
+        OnColumnVisibilityChanged?.Invoke();
+        return true;
+    }
+
+    public bool ShowOnlyColumns(IEnumerable<int> visibleColIndices)
+    {
+        if (_columns.Count == 0 || visibleColIndices == null)
+            return false;
+
+        var keep = new HashSet<int>();
+        foreach (int colIndex in visibleColIndices)
+        {
+            if ((uint)colIndex < (uint)_columns.Count)
+                keep.Add(colIndex);
+        }
+
+        // Enforce keeping at least one column visible.
+        if (keep.Count == 0)
+            return false;
+
+        var nextHidden = new HashSet<int>();
+        for (int c = 0; c < _columns.Count; c++)
+        {
+            if (!keep.Contains(c))
+                nextHidden.Add(c);
+        }
+
+        if (HiddenColumnIndices.SetEquals(nextHidden))
+            return false;
+
+        HiddenColumnIndices.Clear();
+        foreach (int idx in nextHidden)
+            HiddenColumnIndices.Add(idx);
+
+        OnColumnVisibilityChanged?.Invoke();
+        return true;
+    }
+
+    public bool SetColumnsVisible(IEnumerable<int> colIndices, bool isVisible)
+    {
+        if (_columns.Count == 0 || colIndices == null)
+            return false;
+
+        bool changed = false;
+        if (isVisible)
+        {
+            foreach (int colIndex in colIndices)
+            {
+                if ((uint)colIndex < (uint)_columns.Count && HiddenColumnIndices.Remove(colIndex))
+                    changed = true;
+            }
+        }
+        else
+        {
+            int remainingVisible = VisibleColumnCount;
+            foreach (int colIndex in colIndices)
+            {
+                if (remainingVisible <= 1) break;
+                if ((uint)colIndex < (uint)_columns.Count && HiddenColumnIndices.Add(colIndex))
+                {
+                    remainingVisible--;
+                    changed = true;
+                }
+            }
+        }
+
+        if (changed)
+            OnColumnVisibilityChanged?.Invoke();
+        return changed;
+    }
+
+    public List<int> EnsureColumnOrder()
+    {
+        int total = _columns.Count;
+        if (total == 0)
+        {
+            ColumnOrder = new List<int>();
+            return ColumnOrder;
+        }
+
+        if (ColumnOrder == null || ColumnOrder.Count != total)
+        {
+            var seen = new HashSet<int>();
+            var next = new List<int>(total);
+            if (ColumnOrder != null)
+            {
+                foreach (int c in ColumnOrder)
+                {
+                    if ((uint)c < (uint)total && seen.Add(c))
+                        next.Add(c);
+                }
+            }
+            for (int c = 0; c < total; c++)
+            {
+                if (seen.Add(c))
+                    next.Add(c);
+            }
+            ColumnOrder = next;
+        }
+
+        return ColumnOrder;
+    }
+
+    public List<int> GetVisibleColumnOrder()
+    {
+        var order = EnsureColumnOrder();
+        if (HiddenColumnIndices.Count == 0)
+            return order.ToList();
+
+        var visible = new List<int>(order.Count);
+        for (int i = 0; i < order.Count; i++)
+        {
+            int colIndex = order[i];
+            if (!HiddenColumnIndices.Contains(colIndex))
+                visible.Add(colIndex);
+        }
+        return visible;
+    }
+
+    public bool MoveVisibleColumnToSlot(int fromVisualIndex, int dropSlot)
+    {
+        var order = EnsureColumnOrder();
+        var visible = GetVisibleColumnOrder();
+        if ((uint)fromVisualIndex >= (uint)visible.Count)
+            return false;
+
+        dropSlot = Math.Clamp(dropSlot, 0, visible.Count);
+        if (dropSlot == fromVisualIndex || dropSlot == fromVisualIndex + 1)
+            return false;
+
+        int movingCol = visible[fromVisualIndex];
+        order.Remove(movingCol);
+
+        int insertAt;
+        if (dropSlot >= visible.Count)
+        {
+            int lastVisCol = visible[^1];
+            int anchorIdx = order.IndexOf(lastVisCol);
+            insertAt = anchorIdx >= 0 ? anchorIdx + 1 : order.Count;
+        }
+        else
+        {
+            int anchorCol = visible[dropSlot];
+            int anchorIdx = order.IndexOf(anchorCol);
+            insertAt = anchorIdx >= 0 ? anchorIdx : order.Count;
+        }
+
+        order.Insert(Math.Clamp(insertAt, 0, order.Count), movingCol);
+        return true;
+    }
 
     public bool IsComplete
     {
@@ -329,14 +556,20 @@ public class QueryResultTable : IEnumerable<object>
         bool matchWholeWord,
         bool exactMatch,
         int? targetColIndex = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        IReadOnlySet<int>? hiddenColIndices = null)
     {
         int total = Volatile.Read(ref _committedRowCount);
         if (total == 0) return Array.Empty<int>();
 
         int colCount = _columnStorages.Length;
-        if (targetColIndex.HasValue && (uint)targetColIndex.Value >= (uint)colCount)
-            return Array.Empty<int>();
+        if (targetColIndex.HasValue)
+        {
+            if ((uint)targetColIndex.Value >= (uint)colCount)
+                return Array.Empty<int>();
+            if (hiddenColIndices != null && hiddenColIndices.Contains(targetColIndex.Value))
+                return Array.Empty<int>();
+        }
 
         var comparison = caseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
         var matches = new List<int>();
@@ -350,6 +583,9 @@ public class QueryResultTable : IEnumerable<object>
 
             for (int c = startCol; c < endCol; c++)
             {
+                if (hiddenColIndices != null && hiddenColIndices.Contains(c))
+                    continue;
+
                 if (_columnStorages[c].MatchesFilter(r, _displayKinds[c], searchTerm, comparison, exactMatch, matchWholeWord))
                 {
                     matches.Add(r);
@@ -1444,4 +1680,62 @@ public class DynamicRowAdapter : DynamicObject, IDictionary<string, object?>
     }
 
     IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+}
+
+public readonly record struct ResultSetColumnSummary(
+    int TotalColumns,
+    int VisibleColumns,
+    int HiddenColumns,
+    int GridSetCount)
+{
+    public bool HasHiddenColumns => HiddenColumns > 0;
+}
+
+/// <summary>
+/// Shared helpers for inspecting and pruning result-set column visibility across Query Runner views.
+/// </summary>
+public static class ResultColumnHelper
+{
+    public static ResultSetColumnSummary Summarize(IReadOnlyList<object>? resultSets)
+    {
+        if (resultSets == null || resultSets.Count == 0)
+            return new ResultSetColumnSummary(0, 0, 0, 0);
+
+        int totalCols = 0;
+        int visibleCols = 0;
+        int gridCount = 0;
+
+        foreach (var item in resultSets)
+        {
+            if (item is QueryResultTable table && table.Columns.Count > 0)
+            {
+                gridCount++;
+                totalCols += table.Columns.Count;
+                visibleCols += table.VisibleColumnCount;
+            }
+        }
+
+        return new ResultSetColumnSummary(totalCols, visibleCols, Math.Max(0, totalCols - visibleCols), gridCount);
+    }
+
+    public static bool PruneHiddenColumnSearchScope(QueryTab? tab)
+    {
+        if (tab == null || !tab.HasActiveColumnSearchScope)
+            return false;
+
+        if (tab.ResultSearchTargetSetIndex is not int rsIndex || tab.ResultSearchTargetColumnIndex is not int colIndex)
+            return false;
+
+        int listIdx = rsIndex - 1;
+        if (listIdx < 0 || listIdx >= tab.ResultSets.Count)
+            return false;
+
+        if (tab.ResultSets[listIdx] is QueryResultTable table && !table.IsColumnVisible(colIndex))
+        {
+            tab.ClearColumnSearchScope();
+            return true;
+        }
+
+        return false;
+    }
 }

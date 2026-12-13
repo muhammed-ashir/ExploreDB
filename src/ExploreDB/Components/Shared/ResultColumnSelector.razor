@@ -1,0 +1,439 @@
+@using ExploreDB.Services
+@inject IJSRuntime JS
+@implements IDisposable
+
+@{
+    var summary = ResultColumnHelper.Summarize(ResultSets);
+    var tables = GetResultTables();
+    bool isHighlighted = _isOpen || summary.HasHiddenColumns;
+    string activeTitle = summary.HasHiddenColumns
+        ? $"Showing {summary.VisibleColumns} of {summary.TotalColumns} columns — click to customize"
+        : "Choose visible columns";
+}
+
+@if (summary.TotalColumns > 0)
+{
+    <div class="d-inline-flex align-items-center" @onmousedown:stopPropagation="true" @onclick:stopPropagation="true">
+        <button id="@_buttonId"
+                type="button"
+                class="btn btn-sm d-flex align-items-center gap-1 me-1 @(isHighlighted ? "btn-primary text-white border-0 shadow-sm" : "btn-outline-secondary border-0")"
+                style="@(isHighlighted ? "" : "color: var(--app-text);") height: 22px; font-size: 0.75rem; padding: 1px 7px;"
+                title="@activeTitle"
+                @onclick="TogglePopoverAsync">
+            <i class="bi bi-layout-three-columns" style="font-size: 0.72rem;"></i>
+            <span>@(summary.HasHiddenColumns ? $"Columns ({summary.VisibleColumns}/{summary.TotalColumns})" : "Columns")</span>
+        </button>
+
+        @if (_isOpen)
+        {
+            <div class="position-fixed top-0 start-0 w-100 h-100"
+                 style="z-index: 10055;"
+                 @onmousedown:stopPropagation="true"
+                 @onclick="Close"></div>
+
+            var activeEntry = ResolveActiveEntry(tables);
+            if (activeEntry.Table != null)
+            {
+                var table = activeEntry.Table;
+                int totalCols = table.Columns.Count;
+                int visibleCols = table.VisibleColumnCount;
+                var duplicateNames = BuildDuplicateNameSet(table.Columns);
+                var filteredColumns = GetFilteredColumns(table.Columns);
+                bool hasSearch = !string.IsNullOrWhiteSpace(_searchTerm);
+                bool anyFilteredHidden = hasSearch && filteredColumns.Any(c => !table.IsColumnVisible(c.Index));
+                string popoverPosStyle = _topPx.HasValue && _leftPx.HasValue
+                    ? $"top: {_topPx.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)}px; left: {_leftPx.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)}px; visibility: visible;"
+                    : "top: 0px; left: 0px; visibility: hidden;";
+
+                <div id="@_popoverId"
+                     class="col-picker-popover shadow-lg rounded"
+                     style="@popoverPosStyle"
+                     role="dialog"
+                     aria-label="Choose columns"
+                     @onkeydown="HandleKeyDownAsync"
+                     @onmousedown:stopPropagation="true"
+                     @onclick:stopPropagation="true">
+
+                    @if (tables.Count > 1)
+                    {
+                        <div class="col-picker-rs-tabs custom-scrollbar-light">
+                            @foreach (var entry in tables)
+                            {
+                                bool isActiveTab = entry.ResultSetIndex == activeEntry.ResultSetIndex;
+                                int tabVis = entry.Table.VisibleColumnCount;
+                                int tabTot = entry.Table.Columns.Count;
+                                <button type="button"
+                                        class="col-picker-rs-tab @(isActiveTab ? "is-active" : "")"
+                                        @onclick="() => SelectResultSetTabAsync(entry.ResultSetIndex)">
+                                    <span>RS @entry.ResultSetIndex</span>
+                                    <span class="col-picker-rs-count">@tabVis/@tabTot</span>
+                                </button>
+                            }
+                        </div>
+                    }
+
+                    <div class="col-picker-search-wrap">
+                        <i class="bi bi-search col-picker-search-icon"></i>
+                        <input id="@_searchInputId"
+                               type="text"
+                               class="col-picker-search-input"
+                               placeholder="Search columns..."
+                               @bind="_searchTerm"
+                               @bind:event="oninput" />
+                        @if (hasSearch)
+                        {
+                            <button type="button"
+                                    class="col-picker-clear-btn"
+                                    title="Clear search"
+                                    aria-label="Clear column search"
+                                    @onclick="ClearSearchAndFocusAsync">
+                                <i class="bi bi-x-lg"></i>
+                            </button>
+                        }
+                    </div>
+
+                    <div class="col-picker-meta">
+                        <span class="col-picker-count">@visibleCols of @totalCols visible</span>
+                        <div class="col-picker-actions">
+                            @if (hasSearch && filteredColumns.Count > 0)
+                            {
+                                <button type="button"
+                                        class="col-picker-action-btn"
+                                        title="Display only the columns matching your search"
+                                        @onclick="() => ShowOnlyMatching(table, filteredColumns)">
+                                    Only matching
+                                </button>
+                                @if (anyFilteredHidden)
+                                {
+                                    <button type="button"
+                                            class="col-picker-action-btn"
+                                            title="Also show all matching columns"
+                                            @onclick="() => table.SetColumnsVisible(filteredColumns.Select(c => c.Index), true)">
+                                        Show matching
+                                    </button>
+                                }
+                            }
+                            @if (visibleCols < totalCols)
+                            {
+                                <button type="button"
+                                        class="col-picker-action-btn is-primary"
+                                        title="Show all columns"
+                                        @onclick="() => table.ShowAllColumns()">
+                                    Show all
+                                </button>
+                            }
+                        </div>
+                    </div>
+
+                    <div class="col-picker-list custom-scrollbar-light">
+                        @if (filteredColumns.Count == 0)
+                        {
+                            <div class="col-picker-empty">No columns match "@_searchTerm".</div>
+                        }
+                        else
+                        {
+                            @foreach (var col in filteredColumns)
+                            {
+                                bool isVisible = table.IsColumnVisible(col.Index);
+                                bool isLastVisible = isVisible && visibleCols <= 1;
+                                bool canOnly = totalCols > 1 && !(isVisible && visibleCols == 1);
+                                <div class="col-picker-row @(isLastVisible ? "is-locked" : "")"
+                                     title="@(isLastVisible ? "At least one column must remain visible" : col.Name)">
+                                    <label class="col-picker-label">
+                                        <input type="checkbox"
+                                               class="form-check-input col-picker-checkbox m-0"
+                                               checked="@isVisible"
+                                               disabled="@isLastVisible"
+                                               @onchange="e => OnColumnToggleChanged(table, col.Index, e)" />
+                                        <span class="col-picker-name">@col.Name</span>
+                                        @if (duplicateNames.Contains(col.Name))
+                                        {
+                                            <span class="col-picker-dup-badge">#@(col.Index + 1)</span>
+                                        }
+                                    </label>
+                                    @if (canOnly)
+                                    {
+                                        <button type="button"
+                                                class="col-picker-only-btn"
+                                                title="Show only @col.Name"
+                                                @onclick="() => ShowOnlySingle(table, col.Index)">
+                                            Only
+                                        </button>
+                                    }
+                                </div>
+                            }
+                        }
+                    </div>
+                </div>
+            }
+        }
+    </div>
+}
+
+@code {
+    [Parameter]
+    public IReadOnlyList<object>? ResultSets { get; set; }
+
+    [Parameter]
+    public EventCallback OnBeforeOpen { get; set; }
+
+    [Parameter]
+    public EventCallback OnColumnsChanged { get; set; }
+
+    private sealed record ResultSetEntry(int ResultSetIndex, QueryResultTable Table);
+    private sealed record ColumnItem(int Index, string Name);
+
+    private readonly string _buttonId = "colPickerBtn_" + Guid.NewGuid().ToString("N");
+    private readonly string _popoverId = "colPickerPop_" + Guid.NewGuid().ToString("N");
+    private readonly string _searchInputId = "colPickerSearch_" + Guid.NewGuid().ToString("N");
+    private readonly List<QueryResultTable> _subscribedTables = new();
+    private bool _isOpen;
+    private bool _shouldPosition;
+    private double? _topPx;
+    private double? _leftPx;
+    private int _selectedResultSetIndex = 1;
+    private string _searchTerm = string.Empty;
+
+    protected override void OnParametersSet()
+    {
+        SyncSubscriptions();
+
+        var tables = GetResultTables();
+        if (tables.Count == 0)
+        {
+            _isOpen = false;
+            _shouldPosition = false;
+            _topPx = null;
+            _leftPx = null;
+            _searchTerm = string.Empty;
+        }
+        else if (_selectedResultSetIndex < 1 || _selectedResultSetIndex > tables.Count)
+        {
+            _selectedResultSetIndex = 1;
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_isOpen && _shouldPosition)
+        {
+            _shouldPosition = false;
+            try
+            {
+                var pos = await JS.InvokeAsync<double[]?>("computeAnchoredPopoverPosition", _buttonId, _popoverId, _searchInputId);
+                if (pos is { Length: >= 2 } && _isOpen)
+                {
+                    _topPx = pos[0];
+                    _leftPx = pos[1];
+                    StateHasChanged();
+                }
+            }
+            catch { }
+        }
+    }
+
+    public async Task OpenForResultSetAsync(int resultSetIndex)
+    {
+        var tables = GetResultTables();
+        if (tables.Count == 0) return;
+
+        if (OnBeforeOpen.HasDelegate)
+        {
+            await OnBeforeOpen.InvokeAsync();
+        }
+
+        _selectedResultSetIndex = tables.Any(t => t.ResultSetIndex == resultSetIndex)
+            ? resultSetIndex
+            : tables[0].ResultSetIndex;
+        _searchTerm = string.Empty;
+        _topPx = null;
+        _leftPx = null;
+        _isOpen = true;
+        _shouldPosition = true;
+        StateHasChanged();
+    }
+
+    public void Close()
+    {
+        if (!_isOpen) return;
+        _isOpen = false;
+        _shouldPosition = false;
+        _topPx = null;
+        _leftPx = null;
+        _searchTerm = string.Empty;
+        StateHasChanged();
+    }
+
+    private async Task TogglePopoverAsync()
+    {
+        if (_isOpen)
+        {
+            Close();
+            return;
+        }
+
+        await OpenForResultSetAsync(_selectedResultSetIndex);
+    }
+
+    private async Task FocusSearchInputAsync()
+    {
+        try
+        {
+            await JS.InvokeVoidAsync("eval", $"var el = document.getElementById('{_searchInputId}'); if (el) {{ el.focus(); el.select(); }}");
+        }
+        catch { }
+    }
+
+    private async Task ClearSearchAndFocusAsync()
+    {
+        _searchTerm = string.Empty;
+        await FocusSearchInputAsync();
+    }
+
+    private async Task SelectResultSetTabAsync(int rsIndex)
+    {
+        _selectedResultSetIndex = rsIndex;
+        await FocusSearchInputAsync();
+    }
+
+    private async Task HandleKeyDownAsync(KeyboardEventArgs e)
+    {
+        if (e.Key == "Escape")
+        {
+            if (!string.IsNullOrEmpty(_searchTerm))
+            {
+                _searchTerm = string.Empty;
+                await FocusSearchInputAsync();
+            }
+            else
+            {
+                Close();
+            }
+        }
+    }
+
+    private static void OnColumnToggleChanged(QueryResultTable table, int colIndex, ChangeEventArgs e)
+    {
+        bool targetVisible = e.Value is bool b && b;
+        table.SetColumnVisible(colIndex, targetVisible);
+    }
+
+    private static void ShowOnlyMatching(QueryResultTable table, List<ColumnItem> filtered)
+    {
+        table.ShowOnlyColumns(filtered.Select(c => c.Index));
+    }
+
+    private static void ShowOnlySingle(QueryResultTable table, int colIndex)
+    {
+        table.ShowOnlyColumns(new[] { colIndex });
+    }
+
+    private List<ResultSetEntry> GetResultTables()
+    {
+        var list = new List<ResultSetEntry>();
+        if (ResultSets == null) return list;
+
+        for (int i = 0; i < ResultSets.Count; i++)
+        {
+            if (ResultSets[i] is QueryResultTable tbl && tbl.Columns.Count > 0)
+            {
+                list.Add(new ResultSetEntry(i + 1, tbl));
+            }
+        }
+        return list;
+    }
+
+    private ResultSetEntry ResolveActiveEntry(List<ResultSetEntry> tables)
+    {
+        if (tables.Count == 0) return new ResultSetEntry(1, null!);
+        return tables.FirstOrDefault(t => t.ResultSetIndex == _selectedResultSetIndex) ?? tables[0];
+    }
+
+    private List<ColumnItem> GetFilteredColumns(IReadOnlyList<string> columns)
+    {
+        var list = new List<ColumnItem>(columns.Count);
+        string term = _searchTerm.Trim();
+        for (int i = 0; i < columns.Count; i++)
+        {
+            string name = columns[i];
+            if (string.IsNullOrEmpty(term) || name.Contains(term, StringComparison.OrdinalIgnoreCase))
+            {
+                list.Add(new ColumnItem(i, name));
+            }
+        }
+        return list;
+    }
+
+    private static HashSet<string> BuildDuplicateNameSet(IReadOnlyList<string> columns)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var duplicates = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < columns.Count; i++)
+        {
+            if (!seen.Add(columns[i]))
+            {
+                duplicates.Add(columns[i]);
+            }
+        }
+        return duplicates;
+    }
+
+    private void SyncSubscriptions()
+    {
+        var currentTables = ResultSets?.OfType<QueryResultTable>().ToList() ?? new List<QueryResultTable>();
+
+        bool changed = currentTables.Count != _subscribedTables.Count;
+        if (!changed)
+        {
+            for (int i = 0; i < currentTables.Count; i++)
+            {
+                if (!ReferenceEquals(currentTables[i], _subscribedTables[i]))
+                {
+                    changed = true;
+                    break;
+                }
+            }
+        }
+
+        if (!changed) return;
+
+        _isOpen = false;
+        _shouldPosition = false;
+        _topPx = null;
+        _leftPx = null;
+        _searchTerm = string.Empty;
+
+        ClearSubscriptions();
+        foreach (var table in currentTables)
+        {
+            table.OnColumnVisibilityChanged += HandleTableVisibilityChanged;
+            _subscribedTables.Add(table);
+        }
+    }
+
+    private void ClearSubscriptions()
+    {
+        foreach (var table in _subscribedTables)
+        {
+            table.OnColumnVisibilityChanged -= HandleTableVisibilityChanged;
+        }
+        _subscribedTables.Clear();
+    }
+
+    private void HandleTableVisibilityChanged()
+    {
+        _ = InvokeAsync(async () =>
+        {
+            if (OnColumnsChanged.HasDelegate)
+            {
+                await OnColumnsChanged.InvokeAsync();
+            }
+            StateHasChanged();
+        });
+    }
+
+    public void Dispose()
+    {
+        ClearSubscriptions();
+    }
+}

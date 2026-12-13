@@ -362,6 +362,10 @@
                     <div class="d-flex align-items-center pe-2 gap-1">
                         @if (ResultTab == "Results" && ActiveTab.ResultSets.Count > 0 && !ActiveTab.IsExecuting)
                         {
+                            <ResultColumnSelector @ref="_columnSelector"
+                                                  ResultSets="ActiveTab.ResultSets"
+                                                  OnBeforeOpen="HideSearchIfOpen"
+                                                  OnColumnsChanged="HandleColumnVisibilityChanged" />
                             bool hasSearchFilter = !string.IsNullOrEmpty(_globalSearchTerm);
                             bool isHighlighted = _isSearchOpen || hasSearchFilter;
                             bool isHiddenActive = !_isSearchOpen && hasSearchFilter;
@@ -554,7 +558,8 @@
                                                                SearchResultSetIndex="@(HasActiveColumnSearchScope ? _searchTargetResultSetIndex : null)"
                                                                SearchColumnIndex="@(HasActiveColumnSearchScope ? _searchTargetColumnIndex : null)"
                                                                OnToggleSearch="ToggleSearch" 
-                                                               OnSearchColumnRequested="HandleSearchColumnRequested"
+                                                               OnSearchColumnRequested="HandleSearchColumnRequested" 
+                                                               OnChooseColumnsRequested="HandleChooseColumnsRequested"
                                                                OnExportStateChanged="HandleExportStateChanged" 
                                                                OnOpenCodeInNewTab="HandleOpenCodeInNewTab" />
                                             </div>
@@ -1007,6 +1012,22 @@
         await FocusResultsSearchInputAsync(selectText: true);
     }
 
+    private ExploreDB.Components.Shared.ResultColumnSelector? _columnSelector;
+
+    private async Task HandleChooseColumnsRequested(int resultSetIndex)
+    {
+        if (_columnSelector != null)
+        {
+            await _columnSelector.OpenForResultSetAsync(resultSetIndex);
+        }
+    }
+
+    private void HandleColumnVisibilityChanged()
+    {
+        ResultColumnHelper.PruneHiddenColumnSearchScope(ActiveTab);
+        StateHasChanged();
+    }
+
     private void HideSearchIfOpen()
     {
         if (!_isSearchOpen) return;
@@ -1019,9 +1040,13 @@
 
     private void OnResultsCardMouseDown(MouseEventArgs e)
     {
-        if (e.Button == 0 && _isSearchOpen)
+        if (e.Button == 0)
         {
-            HideSearchIfOpen();
+            if (_isSearchOpen)
+            {
+                HideSearchIfOpen();
+            }
+            _columnSelector?.Close();
         }
     }
 
@@ -1033,6 +1058,7 @@
         }
         else
         {
+            _columnSelector?.Close();
             _isSearchOpen = true;
             await Task.Delay(50);
             await FocusResultsSearchInputAsync(selectText: !string.IsNullOrEmpty(_globalSearchTerm));
