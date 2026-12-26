@@ -1039,78 +1039,32 @@ else
                             Relation Profile:
                         </span>
 
-                        <div class="dropdown position-relative">
-                            <button class="btn btn-sm dropdown-toggle d-flex align-items-center gap-2 py-1 px-2.5" 
-                                    type="button" 
-                                    style="background: var(--app-surface-secondary); color: var(--app-text); border: 1px solid var(--app-border); font-weight: 500;"
-                                    onmouseover="this.style.borderColor='var(--primary-color, #0d6efd)';"
-                                    onmouseout="this.style.borderColor='var(--app-border)';"
-                                    @onclick="ToggleProfileDropdown">
-                                @if (string.IsNullOrEmpty(ActiveProfileName))
-                                {
-                                    <span>Local <span class="text-muted fw-normal">(@SchemaService.ActiveDatabase)</span></span>
-                                }
-                                else
-                                {
-                                    <span class="fw-bold text-primary">@ActiveProfileName</span>
-                                }
-                            </button>
-
-                            @if (IsProfileDropdownOpen)
+                        <span class="badge d-inline-flex align-items-center py-1.5 px-2.5"
+                              style="background: var(--app-surface-secondary); color: var(--app-text); border: 1px solid var(--app-border); font-weight: 500; font-size: 0.8rem;"
+                              title="Switch Relation Profile anytime from the sidebar footer">
+                            @if (string.IsNullOrEmpty(ActiveProfileName))
                             {
-                                <div class="dropdown-menu show shadow-lg py-1 mt-1 position-absolute" 
-                                     style="width: 320px; max-width: min(340px, 90vw); z-index: 1070; overflow-x: hidden; background: var(--app-surface); border: 1px solid var(--app-border);">
-                                    <div class="px-3 py-1.5 text-muted small fw-bold text-uppercase border-bottom" style="font-size: 0.7rem; border-color: var(--app-border) !important;">
-                                        Select Relation Profile
-                                    </div>
-                                    <button class="dropdown-item py-2 px-3 small @(string.IsNullOrEmpty(ActiveProfileName) ? "active bg-primary text-white" : "")"
-                                            @onclick="InitiateSwitchToLocal">
-                                        <div class="fw-semibold text-truncate">Local (Isolated to this DB)</div>
-                                        <div class="@(string.IsNullOrEmpty(ActiveProfileName) ? "text-white-50" : "text-muted") text-truncate" style="font-size: 0.72rem;">Changes stay only in this database</div>
-                                    </button>
-
-                                    @if (AvailableProfiles.Count > 0)
-                                    {
-                                        <div class="dropdown-divider my-1" style="border-color: var(--app-border);"></div>
-                                        <div class="px-3 py-1 text-muted small fw-bold text-uppercase" style="font-size: 0.68rem;">
-                                            Shared Profiles
-                                        </div>
-                                        @foreach (var prof in AvailableProfiles)
-                                        {
-                                            var isCurrent = string.Equals(ActiveProfileName, prof.Name, StringComparison.OrdinalIgnoreCase);
-                                            <div class="d-flex align-items-center justify-content-between px-2 py-0.5 dropdown-item-container" style="min-width: 0;">
-                                                <button class="btn btn-sm text-start flex-grow-1 border-0 p-1.5 overflow-hidden @(isCurrent ? "fw-bold text-primary" : "")"
-                                                        style="min-width: 0; background: transparent; color: var(--app-text);"
-                                                        @onclick="() => SwitchToProfile(prof.Name)"
-                                                        title="@prof.Name">
-                                                    <div class="text-truncate" title="@prof.Name">@prof.Name</div>
-                                                    <div class="text-muted small text-truncate" style="font-size: 0.7rem;">@prof.EntryCount relations &bull; @prof.LastModified.ToString("g")</div>
-                                                </button>
-                                                <button class="btn btn-sm btn-link text-danger p-1 flex-shrink-0 opacity-75 hover-opacity-100" 
-                                                        title="Delete profile" 
-                                                        @onclick="() => PromptDeleteProfile(prof.Name)" 
-                                                        @onclick:stopPropagation>
-                                                    <i class="bi bi-trash3"></i>
-                                                </button>
-                                            </div>
-                                        }
-                                    }
-                                </div>
+                                <span class="text-muted">No Virtual Relations</span>
                             }
-                        </div>
+                            else
+                            {
+                                <span class="fw-bold text-primary">@ActiveProfileName</span>
+                            }
+                        </span>
                     </div>
 
-                    <!-- Right actions: Save As Profile, Export, Import -->
+                    <!-- Right actions: New / Save As Profile, Export, Import, Delete -->
                     <div class="d-flex align-items-center gap-2">
                         <button class="btn btn-sm btn-outline-primary d-flex align-items-center py-1 px-2.5" 
                                 @onclick="OpenSaveAsProfileModal" 
-                                title="Save current relationships as a reusable profile for other databases">
+                                title="@(string.IsNullOrEmpty(ActiveProfileName) ? "Create a new relation profile" : "Create or save as a new relation profile")">
                             <i class="bi bi-plus-circle me-2"></i>
-                            <span>Save As Profile</span>
+                            <span>@(string.IsNullOrEmpty(ActiveProfileName) ? "New Profile" : "Save As Profile")</span>
                         </button>
                         <button class="btn btn-sm btn-outline-secondary d-flex align-items-center py-1 px-2.5" 
+                                disabled="@string.IsNullOrEmpty(ActiveProfileName)"
                                 @onclick="ExportActiveProfileAsync" 
-                                title="Export current relationships to a JSON file">
+                                title="@(string.IsNullOrEmpty(ActiveProfileName) ? "Select a shared profile to export" : "Export current relationships to a JSON file")">
                             <i class="bi bi-download me-2"></i>
                             <span>Export</span>
                         </button>
@@ -1120,6 +1074,15 @@ else
                             <i class="bi bi-upload me-2"></i>
                             <span>Import</span>
                         </button>
+                        @if (!string.IsNullOrEmpty(ActiveProfileName))
+                        {
+                            <button class="btn btn-sm btn-outline-danger d-flex align-items-center py-1 px-2.5"
+                                    @onclick="() => PromptDeleteProfile(ActiveProfileName!)"
+                                    title="Delete active relation profile">
+                                <i class="bi bi-trash3 me-1"></i>
+                                <span>Delete</span>
+                            </button>
+                        }
                     </div>
                 </div>
 
@@ -1168,7 +1131,23 @@ else
                         </div>
                     }
 
-                    @if (ActiveManageRelationshipsTab == "active")
+                    @if (string.IsNullOrEmpty(ActiveProfileName))
+                    {
+                        <div class="text-center py-5 text-muted">
+                            <i class="bi bi-diagram-3 fs-1 text-secondary opacity-50 mb-2 d-block"></i>
+                            <h6 class="fw-bold">No Virtual Relations Active</h6>
+                            <p class="small mb-3">Virtual relationships are currently disabled (physical foreign keys only). Create a new profile or select an existing profile from the sidebar footer to configure custom links.</p>
+                            <div class="d-flex justify-content-center gap-2 flex-wrap">
+                                <button type="button" class="btn btn-sm btn-primary px-3" @onclick="OpenSaveAsProfileModal">
+                                    <i class="bi bi-plus-lg me-1"></i> New Profile
+                                </button>
+                                <button type="button" class="btn btn-sm btn-outline-secondary px-3" @onclick="ImportProfileAsync">
+                                    <i class="bi bi-upload me-1"></i> Import Profile
+                                </button>
+                            </div>
+                        </div>
+                    }
+                    else if (ActiveManageRelationshipsTab == "active")
                     {
                         @if (ActiveVirtualCount == 0)
                         {
@@ -1664,69 +1643,37 @@ else
                             <div class="card-header py-3 px-4 d-flex justify-content-between align-items-center" style="background: var(--app-surface-secondary); border-bottom: 1px solid var(--app-border);">
                                 <div class="d-flex align-items-center gap-2 fw-bold">
                                     <i class="bi bi-collection-fill text-primary"></i>
-                                    <span>Save As Relation Profile</span>
+                                    <span>@(string.IsNullOrEmpty(ActiveProfileName) ? "New Relation Profile" : "Save As / New Relation Profile")</span>
                                 </div>
                                 <button type="button" class="btn-close btn-sm" @onclick="() => ShowSaveAsProfileModal = false"></button>
                             </div>
                             <div class="card-body p-4">
                                 <p class="small text-muted mb-3">
-                                    A Relation Profile saves all active and dismissed virtual relationships into a reusable profile that other databases sharing this schema can connect to.
+                                    Create a reusable relation profile and activate it globally across databases and releases.
                                 </p>
                                 <div class="mb-3">
                                     <label class="form-label small fw-semibold">Profile Name <span class="text-danger">*</span></label>
                                     <input type="text" class="form-control form-control-sm" placeholder="e.g. ERP Standard, Tenant Core" @bind="NewProfileName" />
                                 </div>
-                                <div class="mb-3">
+                                <div class="@(string.IsNullOrEmpty(ActiveProfileName) ? "mb-0" : "mb-3")">
                                     <label class="form-label small fw-semibold">Description (Optional)</label>
                                     <input type="text" class="form-control form-control-sm" placeholder="e.g. Standard mapping for customer databases" @bind="NewProfileDescription" />
                                 </div>
-                                <div class="form-check form-switch mb-0">
-                                    <input class="form-check-input" type="checkbox" id="linkDbCheck" @bind="LinkCurrentDbToNewProfile">
-                                    <label class="form-check-label small" for="linkDbCheck">
-                                        Link current database (<strong>@SchemaService.ActiveDatabase</strong>) to this profile now
-                                    </label>
-                                </div>
+                                @if (!string.IsNullOrEmpty(ActiveProfileName))
+                                {
+                                    <div class="form-check mb-0">
+                                        <input class="form-check-input" type="checkbox" id="qbCopyCurrentProfileRules" @bind="CopyCurrentRulesOnNewProfile" />
+                                        <label class="form-check-label small" for="qbCopyCurrentProfileRules">
+                                            Copy existing links and lookup rules from <strong>@ActiveProfileName</strong>
+                                        </label>
+                                    </div>
+                                }
                             </div>
                             <div class="card-footer py-2.5 px-4 d-flex justify-content-end gap-2" style="background: var(--app-surface-secondary); border-top: 1px solid var(--app-border);">
                                 <button class="btn btn-sm btn-outline-secondary" @onclick="() => ShowSaveAsProfileModal = false">Cancel</button>
                                 <button class="btn btn-sm btn-primary px-3" disabled="@string.IsNullOrWhiteSpace(NewProfileName)" @onclick="ConfirmSaveAsProfile">
-                                    Save Profile
+                                    @(string.IsNullOrEmpty(ActiveProfileName) ? "Create Profile" : "Save Profile")
                                 </button>
-                            </div>
-                        </div>
-                    </div>
-                }
-
-                @if (ShowDetachConfirmationModal)
-                {
-                    <div class="position-absolute top-0 start-0 w-100 h-100 d-flex align-items-center justify-content-center"
-                         style="background: rgba(0, 0, 0, 0.65); backdrop-filter: blur(3px); z-index: 1080;">
-                        <div class="card shadow-lg rounded-3 overflow-hidden" style="width: 500px; max-width: 90vw; background: var(--app-surface); border: 1px solid var(--app-border);">
-                            <div class="card-header py-3 px-4 d-flex justify-content-between align-items-center" style="background: var(--app-surface-secondary); border-bottom: 1px solid var(--app-border);">
-                                <div class="d-flex align-items-center gap-2 fw-bold text-warning">
-                                    <i class="bi bi-exclamation-triangle-fill"></i>
-                                    <span>Switch to Local Profile</span>
-                                </div>
-                                <button type="button" class="btn-close btn-sm" @onclick="() => ShowDetachConfirmationModal = false"></button>
-                            </div>
-                            <div class="card-body p-4">
-                                <p class="small mb-3">
-                                    You are switching <strong>@SchemaService.ActiveDatabase</strong> from the shared profile <strong>'@ActiveProfileName'</strong> to its own isolated local profile.
-                                </p>
-                                <div class="alert alert-info py-2 px-3 small mb-0">
-                                    Would you like to keep the current relationships as an independent local copy, or start fresh from the database's previous local state?
-                                </div>
-                            </div>
-                            <div class="card-footer py-2.5 px-4 d-flex justify-content-between align-items-center" style="background: var(--app-surface-secondary); border-top: 1px solid var(--app-border);">
-                                <button class="btn btn-sm btn-outline-secondary" @onclick="() => ShowDetachConfirmationModal = false">Cancel</button>
-                                <div class="d-flex gap-2">
-                                    <button class="btn btn-sm btn-outline-danger" @onclick="() => ConfirmDetachToLocal(keepCopy: false)">
-                                        Start Fresh
-                                    </button>
-                                    <button class="btn btn-sm btn-primary px-3" @onclick="() => ConfirmDetachToLocal(keepCopy: true)">
-                                        <i class="bi bi-files me-1"></i> Keep Copy
-                                    </button>
-                                </div>
                             </div>
                         </div>
                     </div>
@@ -1780,12 +1727,12 @@ else
                                     </div>
                                 }
 
-                                <div class="mb-3">
+                                <div class="mb-0">
                                     <label class="form-label small fw-semibold">Import Destination:</label>
                                     <div class="form-check mb-2">
                                         <input class="form-check-input" type="radio" name="importMode" id="importAsNew" checked="@ImportAsNewProfile" @onchange="() => ImportAsNewProfile = true">
                                         <label class="form-check-label small" for="importAsNew">
-                                            Save as a <strong>New Relation Profile</strong>
+                                            Save and activate as a <strong>New Relation Profile</strong>
                                         </label>
                                     </div>
                                     @if (ImportAsNewProfile)
@@ -1795,23 +1742,16 @@ else
                                         </div>
                                     }
 
-                                    <div class="form-check">
-                                        <input class="form-check-input" type="radio" name="importMode" id="importMerge" checked="@(!ImportAsNewProfile)" @onchange="() => ImportAsNewProfile = false">
-                                        <label class="form-check-label small" for="importMerge">
-                                            Merge into active profile (<strong>@(ActiveProfileName ?? $"Local: {SchemaService.ActiveDatabase}")</strong>)
-                                        </label>
-                                    </div>
+                                    @if (!string.IsNullOrEmpty(ActiveProfileName))
+                                    {
+                                        <div class="form-check">
+                                            <input class="form-check-input" type="radio" name="importMode" id="importMerge" checked="@(!ImportAsNewProfile)" @onchange="() => ImportAsNewProfile = false">
+                                            <label class="form-check-label small" for="importMerge">
+                                                Merge into active profile (<strong>@ActiveProfileName</strong>)
+                                            </label>
+                                        </div>
+                                    }
                                 </div>
-
-                                @if (ImportAsNewProfile)
-                                {
-                                    <div class="form-check form-switch mb-0">
-                                        <input class="form-check-input" type="checkbox" id="linkImportCheck" @bind="LinkCurrentDbAfterImport">
-                                        <label class="form-check-label small" for="linkImportCheck">
-                                            Link current database (<strong>@SchemaService.ActiveDatabase</strong>) to this imported profile
-                                        </label>
-                                    </div>
-                                }
                             </div>
                             <div class="card-footer py-2.5 px-4 d-flex justify-content-end gap-2" style="background: var(--app-surface-secondary); border-top: 1px solid var(--app-border);">
                                 <button class="btn btn-sm btn-outline-secondary" @onclick="() => ShowImportPreviewModal = false">Cancel</button>
@@ -1837,8 +1777,8 @@ else
                             </div>
                             <div class="card-body p-4">
                                 <p class="small mb-0">
-                                    Are you sure you want to delete profile <strong>'@ProfileNameToDelete'</strong>?
-                                    Databases linked to this profile will be reset to their local profiles.
+                                    Are you sure you want to permanently delete profile <strong>'@ProfileNameToDelete'</strong>?
+                                    If it is currently active, ExploreDB will switch to <strong>No Virtual Relations</strong>.
                                 </p>
                             </div>
                             <div class="card-footer py-2.5 px-4 d-flex justify-content-end gap-2" style="background: var(--app-surface-secondary); border-top: 1px solid var(--app-border);">
@@ -1908,15 +1848,11 @@ else
 
     // Relation Profile state
     private string? ActiveProfileName => VirtualRelationshipService?.ActiveProfileName;
-    private List<RelationProfileMetadata> AvailableProfiles = new();
-    private bool IsProfileDropdownOpen = false;
 
     private bool ShowSaveAsProfileModal = false;
     private string NewProfileName = string.Empty;
     private string? NewProfileDescription = null;
-    private bool LinkCurrentDbToNewProfile = true;
-
-    private bool ShowDetachConfirmationModal = false;
+    private bool CopyCurrentRulesOnNewProfile = true;
 
     private bool ShowDeleteProfileModal = false;
     private string ProfileNameToDelete = string.Empty;
@@ -1925,59 +1861,15 @@ else
     private RelationProfileImportSummary? PendingImportSummary = null;
     private bool ImportAsNewProfile = true;
     private string ImportTargetProfileName = string.Empty;
-    private bool LinkCurrentDbAfterImport = true;
 
     private string? ProfileNotificationMessage = null;
     private bool IsProfileNotificationSuccess = true;
 
-    private void RefreshAvailableProfiles()
-    {
-        AvailableProfiles = VirtualRelationshipService?.GetAvailableProfiles() ?? new List<RelationProfileMetadata>();
-    }
-
-    private void ToggleProfileDropdown()
-    {
-        IsProfileDropdownOpen = !IsProfileDropdownOpen;
-        if (IsProfileDropdownOpen)
-        {
-            RefreshAvailableProfiles();
-        }
-    }
-
-    private void SwitchToProfile(string profileName)
-    {
-        IsProfileDropdownOpen = false;
-        VirtualRelationshipService.SwitchToProfile(profileName);
-        ProfileNotificationMessage = $"Switched to Relation Profile '{profileName}'.";
-        IsProfileNotificationSuccess = true;
-        ResetPagination();
-    }
-
-    private void InitiateSwitchToLocal()
-    {
-        IsProfileDropdownOpen = false;
-        if (string.IsNullOrEmpty(ActiveProfileName)) return;
-
-        ShowDetachConfirmationModal = true;
-    }
-
-    private void ConfirmDetachToLocal(bool keepCopy)
-    {
-        ShowDetachConfirmationModal = false;
-        VirtualRelationshipService.DetachToLocal(keepCopy);
-        ProfileNotificationMessage = keepCopy 
-            ? "Detached to Local profile. Kept an independent copy of relationships." 
-            : "Detached to Local profile. Reset to local state.";
-        IsProfileNotificationSuccess = true;
-        ResetPagination();
-    }
-
     private void OpenSaveAsProfileModal()
     {
-        IsProfileDropdownOpen = false;
         NewProfileName = string.Empty;
         NewProfileDescription = null;
-        LinkCurrentDbToNewProfile = true;
+        CopyCurrentRulesOnNewProfile = !string.IsNullOrEmpty(ActiveProfileName);
         ShowSaveAsProfileModal = true;
     }
 
@@ -1986,12 +1878,11 @@ else
         if (string.IsNullOrWhiteSpace(NewProfileName)) return;
         ShowSaveAsProfileModal = false;
 
-        bool success = VirtualRelationshipService.SaveAsNewProfile(NewProfileName, NewProfileDescription, LinkCurrentDbToNewProfile);
+        bool success = VirtualRelationshipService.SaveAsNewProfile(NewProfileName, NewProfileDescription, CopyCurrentRulesOnNewProfile);
         if (success)
         {
-            ProfileNotificationMessage = $"Successfully created Relation Profile '{NewProfileName}'!";
+            ProfileNotificationMessage = $"Successfully created and activated Relation Profile '{NewProfileName}'!";
             IsProfileNotificationSuccess = true;
-            RefreshAvailableProfiles();
         }
         else
         {
@@ -2002,7 +1893,6 @@ else
 
     private void PromptDeleteProfile(string profileName)
     {
-        IsProfileDropdownOpen = false;
         ProfileNameToDelete = profileName;
         ShowDeleteProfileModal = true;
     }
@@ -2015,15 +1905,15 @@ else
         VirtualRelationshipService.DeleteProfile(ProfileNameToDelete);
         ProfileNotificationMessage = $"Deleted Relation Profile '{ProfileNameToDelete}'.";
         IsProfileNotificationSuccess = true;
-        RefreshAvailableProfiles();
         ResetPagination();
     }
 
     private async Task ExportActiveProfileAsync()
     {
+        if (string.IsNullOrEmpty(ActiveProfileName)) return;
         try
         {
-            var profileName = ActiveProfileName ?? $"Local_{SchemaService.ActiveDatabase}";
+            var profileName = ActiveProfileName;
             var safeFileName = VirtualRelationshipService.GetSafeFileName(profileName) + "_relations.exploredb";
             string filter = "ExploreDB Relation Profile (*.exploredb)|*.exploredb|All Files (*.*)|*.*";
 
@@ -2073,7 +1963,6 @@ else
             PendingImportSummary = summary;
             ImportTargetProfileName = summary.ProfileName;
             ImportAsNewProfile = true;
-            LinkCurrentDbAfterImport = true;
             ShowImportPreviewModal = true;
         }
         catch (Exception ex)
@@ -2093,12 +1982,10 @@ else
             VirtualRelationshipService.ExecuteImport(
                 PendingImportSummary, 
                 ImportTargetProfileName, 
-                ImportAsNewProfile, 
-                LinkCurrentDbAfterImport);
+                ImportAsNewProfile);
 
             ProfileNotificationMessage = $"Successfully imported {PendingImportSummary.TotalRelationships} relationship(s)!";
             IsProfileNotificationSuccess = true;
-            RefreshAvailableProfiles();
             ResetPagination();
         }
         catch (Exception ex)
@@ -2123,7 +2010,6 @@ else
         IsProcessingAction = false;
         ActiveTabSearch = "";
         CloseAllCustomDropdowns();
-        RefreshAvailableProfiles();
     }
 
     private void CloseManageRelationshipsModal()
@@ -2132,9 +2018,7 @@ else
         VerificationStatusMessage = null;
         VerifyingKey = null;
         ProfileNotificationMessage = null;
-        IsProfileDropdownOpen = false;
         ShowSaveAsProfileModal = false;
-        ShowDetachConfirmationModal = false;
         ShowDeleteProfileModal = false;
         ShowImportPreviewModal = false;
         CloseAllCustomDropdowns();
@@ -2142,7 +2026,6 @@ else
 
     private void CloseAllCustomDropdowns()
     {
-        IsProfileDropdownOpen = false;
         IsFromTableDropdownOpen = false;
         IsFromColumnDropdownOpen = false;
         IsToTableDropdownOpen = false;

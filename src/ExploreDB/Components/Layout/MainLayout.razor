@@ -10,6 +10,7 @@
 @inject Microsoft.Extensions.Configuration.IConfiguration Config
 @inject WindowManagerService WindowManager
 @inject UserSettingsService UserSettingsService
+@inject VirtualRelationshipService VirtualRelationshipService
 
 <div class="app-layout-root container-fluid p-0">
     <ClipboardBridge />
@@ -225,9 +226,32 @@
             </div>
         </div>
     }
+    @if (ShowDeleteRelationProfileModal)
+    {
+        <div class="modal fade show d-block" tabindex="-1" style="background-color: rgba(0,0,0,0.7); backdrop-filter: blur(4px); z-index: 5000;">
+            <div class="modal-dialog modal-dialog-centered">
+                <div class="modal-content shadow-lg" style="background-color: var(--app-surface); color: var(--app-text); border: 1px solid var(--app-border);">
+                    <div class="modal-header border-bottom py-3 px-4" style="border-color: var(--app-border) !important;">
+                        <h6 class="modal-title fw-bold mb-0 text-danger">Delete Relation Profile</h6>
+                        <button type="button" class="btn-close @(ThemeService.IsDark ? "btn-close-white" : "")" @onclick="CancelDeleteRelationProfile"></button>
+                    </div>
+                    <div class="modal-body p-4">
+                        <p class="small mb-0" style="color: var(--app-text);">
+                            Are you sure you want to permanently delete profile <strong class="text-danger">@ProfileNameToDeleteFromSidebar</strong>?
+                            If it is currently active, ExploreDB will switch to <strong>No Virtual Relations</strong>.
+                        </p>
+                    </div>
+                    <div class="modal-footer border-top py-2 px-4 d-flex justify-content-end gap-2" style="border-color: var(--app-border) !important;">
+                        <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="CancelDeleteRelationProfile">Cancel</button>
+                        <button type="button" class="btn btn-sm btn-danger px-3" @onclick="ConfirmDeleteRelationProfile">Delete Profile</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    }
     <div class="app-shell">
         <aside class="sidebar app-shell-sidebar @(SidebarCollapsed ? "collapsed" : "")">
-            <NavMenu OnRequestDisconnect="DisconnectSpecificServer" />
+            <NavMenu OnRequestDisconnect="DisconnectSpecificServer" OnRequestDeleteRelationProfile="PromptDeleteRelationProfile" />
         </aside>
 
         @{
@@ -1853,6 +1877,32 @@
             return b.DataSource;
         }
         catch { return ""; }
+    }
+
+    private bool ShowDeleteRelationProfileModal = false;
+    private string? ProfileNameToDeleteFromSidebar;
+
+    private void PromptDeleteRelationProfile(string profileName)
+    {
+        ProfileNameToDeleteFromSidebar = profileName;
+        ShowDeleteRelationProfileModal = true;
+    }
+
+    private void CancelDeleteRelationProfile()
+    {
+        ShowDeleteRelationProfileModal = false;
+        ProfileNameToDeleteFromSidebar = null;
+    }
+
+    private void ConfirmDeleteRelationProfile()
+    {
+        var profileName = ProfileNameToDeleteFromSidebar;
+        ShowDeleteRelationProfileModal = false;
+        ProfileNameToDeleteFromSidebar = null;
+        if (!string.IsNullOrWhiteSpace(profileName))
+        {
+            VirtualRelationshipService.DeleteProfile(profileName);
+        }
     }
 
     private void OnLocationChanged(object? sender, Microsoft.AspNetCore.Components.Routing.LocationChangedEventArgs e)

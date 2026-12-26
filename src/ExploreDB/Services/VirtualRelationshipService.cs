@@ -55,11 +55,9 @@ public class LookupTableEntry
     public bool IsAutoDetected { get; set; } = true;
 }
 
-public class LocalDatabaseRelationData
+public class ActiveRelationProfileState
 {
-    public List<VirtualRelationshipEntry> Relationships { get; set; } = new();
-    public List<string> NonRoutingTables { get; set; } = new();
-    public List<string> DismissedLookupTables { get; set; } = new();
+    public string? ActiveProfileName { get; set; }
 }
 
 public class RelationProfile
@@ -93,7 +91,11 @@ public class VirtualRelationshipService
     private readonly ConnectionService _connectionService;
     private readonly SchemaService _schemaService;
 
-    // Entries for current active server + database
+    private readonly string _dataDirectory;
+    private string ProfilesDir => Path.Combine(_dataDirectory, "RelationProfiles");
+    private string ActiveProfileStatePath => Path.Combine(_dataDirectory, "active_relation_profile.json");
+
+    // Entries for current active context (sticky shared profile or per-DB local)
     private readonly List<VirtualRelationshipEntry> _entries = new();
 
     // Non-routing lookup tables for current active context
@@ -105,24 +107,29 @@ public class VirtualRelationshipService
     public event Action? OnNonRoutingTablesChanged;
 
     public VirtualRelationshipService(ConnectionService connectionService, SchemaService schemaService)
+        : this(connectionService, schemaService, null)
+    {
+    }
+
+    internal VirtualRelationshipService(ConnectionService connectionService, SchemaService schemaService, string? dataDirectoryOverride)
     {
         _connectionService = connectionService;
         _schemaService = schemaService;
+        _dataDirectory = string.IsNullOrWhiteSpace(dataDirectoryOverride)
+            ? AppEnvironmentService.AppDataDirectory
+            : dataDirectoryOverride;
 
         _connectionService.OnConnectionChanged += HandleConnectionOrDatabaseChanged;
         _connectionService.OnDatabaseSwitched += HandleConnectionOrDatabaseChanged;
         _schemaService.OnTablesLoaded += HandleSchemaObjectsLoaded;
         _schemaService.OnViewsLoaded += HandleSchemaObjectsLoaded;
 
-        if (!string.IsNullOrEmpty(_connectionService.ActiveServer) && !string.IsNullOrEmpty(_schemaService.ActiveDatabase))
+        LoadCurrentDatabaseEntries();
+        DetectLookupTables();
+        if ((_schemaService.AreTablesLoaded && _schemaService.Tables.Count > 0) ||
+            (_schemaService.AreViewsLoaded && _schemaService.Views.Count > 0))
         {
-            LoadCurrentDatabaseEntries();
-            DetectLookupTables();
-            if ((_schemaService.AreTablesLoaded && _schemaService.Tables.Count > 0) ||
-                (_schemaService.AreViewsLoaded && _schemaService.Views.Count > 0))
-            {
-                SyncActiveToSchema();
-            }
+            SyncActiveToSchema();
         }
     }
 
@@ -135,6 +142,7 @@ public class VirtualRelationshipService
         LoadCurrentDatabaseEntries();
         DetectLookupTables();
         SyncActiveToSchema();
+        OnNonRoutingTablesChanged?.Invoke();
     }
 
     private void HandleSchemaObjectsLoaded()
@@ -145,13 +153,14 @@ public class VirtualRelationshipService
         }
         DetectLookupTables();
         SyncActiveToSchema();
+        OnNonRoutingTablesChanged?.Invoke();
     }
 
     private string? _activeProfileName;
     public string? ActiveProfileName => _activeProfileName;
 
     public static string ProfilesDirectoryPath => Path.Combine(AppEnvironmentService.AppDataDirectory, "RelationProfiles");
-    public static string MappingsFilePath => Path.Combine(AppEnvironmentService.AppDataDirectory, "database_profile_mappings.json");
+    public static string ActiveProfileStateFilePath => Path.Combine(AppEnvironmentService.AppDataDirectory, "active_relation_profile.json");
 
     public static string GetSafeFileName(string name)
     {
@@ -166,64 +175,42 @@ public class VirtualRelationshipService
         return Path.Combine(ProfilesDirectoryPath, fileName);
     }
 
-    private string? GetDatabaseMappingKey()
+    private string ResolveProfileFilePath(string profileName)
     {
-        var server = _connectionService.ActiveServer;
-        var database = _schemaService.ActiveDatabase;
-        if (string.IsNullOrWhiteSpace(server) || string.IsNullOrWhiteSpace(database))
-            return null;
-
-        var safeServer = Regex.Replace(server, @"[^\w\.-]", "_");
-        var safeDb = Regex.Replace(database, @"[^\w\.-]", "_");
-        return $"{safeServer}|{safeDb}";
+        var fileName = $"{GetSafeFileName(profileName)}.json";
+        return Path.Combine(ProfilesDir, fileName);
     }
 
-    private Dictionary<string, string> LoadMappings()
+    private string? LoadSavedActiveProfileName()
     {
-        var path = MappingsFilePath;
-        if (!File.Exists(path)) return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (!File.Exists(ActiveProfileStatePath)) return null;
         try
         {
-            var json = File.ReadAllText(path);
-            return JsonSerializer.Deserialize<Dictionary<string, string>>(json) 
-                ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var json = File.ReadAllText(ActiveProfileStatePath);
+            var state = JsonSerializer.Deserialize<ActiveRelationProfileState>(json, new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            return string.IsNullOrWhiteSpace(state?.ActiveProfileName) ? null : state.ActiveProfileName.Trim();
         }
         catch
         {
-            return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            return null;
         }
     }
 
-    private void SaveMappings(Dictionary<string, string> mappings)
+    private void SaveActiveProfileSelection(string? profileName)
     {
         try
         {
-            var dir = Path.GetDirectoryName(MappingsFilePath);
-            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+            if (!Directory.Exists(_dataDirectory))
             {
-                Directory.CreateDirectory(dir);
+                Directory.CreateDirectory(_dataDirectory);
             }
-            var json = JsonSerializer.Serialize(mappings, new JsonSerializerOptions { WriteIndented = true });
-            File.WriteAllText(MappingsFilePath, json);
+
+            var cleanName = string.IsNullOrWhiteSpace(profileName) ? null : profileName.Trim();
+            var state = new ActiveRelationProfileState { ActiveProfileName = cleanName };
+            var json = JsonSerializer.Serialize(state, new JsonSerializerOptions { WriteIndented = true });
+            File.WriteAllText(ActiveProfileStatePath, json);
         }
         catch { }
-    }
-
-    private string GetStorageFilePath()
-    {
-        var server = _connectionService.ActiveServer;
-        var database = _schemaService.ActiveDatabase;
-
-        if (string.IsNullOrWhiteSpace(server) || string.IsNullOrWhiteSpace(database))
-        {
-            return string.Empty;
-        }
-
-        var safeServer = Regex.Replace(server, @"[^\w\.-]", "_");
-        var safeDb = Regex.Replace(database, @"[^\w\.-]", "_");
-        var fileName = $"virtual_relations_{safeServer}_{safeDb}.json";
-
-        return Path.Combine(AppEnvironmentService.AppDataDirectory, fileName);
     }
 
     public void LoadCurrentDatabaseEntries()
@@ -233,73 +220,39 @@ public class VirtualRelationshipService
         _dismissedLookupTables.Clear();
         _activeProfileName = null;
 
-        var key = GetDatabaseMappingKey();
-        if (key != null)
+        var savedProfileName = LoadSavedActiveProfileName();
+        if (!string.IsNullOrWhiteSpace(savedProfileName))
         {
-            var mappings = LoadMappings();
-            if (mappings.TryGetValue(key, out var profileName) && !string.IsNullOrWhiteSpace(profileName))
+            var profilePath = ResolveProfileFilePath(savedProfileName);
+            if (File.Exists(profilePath))
             {
-                var profilePath = GetProfileFilePath(profileName);
-                if (File.Exists(profilePath))
+                try
                 {
-                    try
+                    var json = File.ReadAllText(profilePath);
+                    var profile = JsonSerializer.Deserialize<RelationProfile>(json, new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+                    if (profile != null)
                     {
-                        var json = File.ReadAllText(profilePath);
-                        var profile = JsonSerializer.Deserialize<RelationProfile>(json, new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
-                        if (profile != null)
+                        _activeProfileName = profile.Name;
+                        if (profile.Relationships != null) _entries.AddRange(profile.Relationships);
+                        if (profile.NonRoutingTables != null)
                         {
-                            _activeProfileName = profile.Name;
-                            if (profile.Relationships != null) _entries.AddRange(profile.Relationships);
-                            if (profile.NonRoutingTables != null)
-                            {
-                                foreach (var t in profile.NonRoutingTables) _confirmedNonRoutingTables.Add(t);
-                            }
-                            if (profile.DismissedLookupTables != null)
-                            {
-                                foreach (var t in profile.DismissedLookupTables) _dismissedLookupTables.Add(t);
-                            }
-                            return;
+                            foreach (var t in profile.NonRoutingTables) _confirmedNonRoutingTables.Add(t);
                         }
+                        if (profile.DismissedLookupTables != null)
+                        {
+                            foreach (var t in profile.DismissedLookupTables) _dismissedLookupTables.Add(t);
+                        }
+                        return;
                     }
-                    catch { }
                 }
-            }
-        }
-
-        // Fallback to local database storage (backward compatible)
-        var localFilePath = GetStorageFilePath();
-        if (string.IsNullOrEmpty(localFilePath) || !File.Exists(localFilePath)) return;
-
-        try
-        {
-            var json = File.ReadAllText(localFilePath);
-            var trimmed = json.TrimStart();
-            if (trimmed.StartsWith("["))
-            {
-                var loaded = JsonSerializer.Deserialize<List<VirtualRelationshipEntry>>(json, new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
-                if (loaded != null)
-                {
-                    _entries.AddRange(loaded);
-                }
+                catch { }
             }
             else
             {
-                var localData = JsonSerializer.Deserialize<LocalDatabaseRelationData>(json, new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
-                if (localData != null)
-                {
-                    if (localData.Relationships != null) _entries.AddRange(localData.Relationships);
-                    if (localData.NonRoutingTables != null)
-                    {
-                        foreach (var t in localData.NonRoutingTables) _confirmedNonRoutingTables.Add(t);
-                    }
-                    if (localData.DismissedLookupTables != null)
-                    {
-                        foreach (var t in localData.DismissedLookupTables) _dismissedLookupTables.Add(t);
-                    }
-                }
+                // Profile file was deleted; cleanly fall back to No Virtual Relations
+                SaveActiveProfileSelection(null);
             }
         }
-        catch { }
     }
 
     public void SaveCurrentDatabaseEntries()
@@ -308,48 +261,18 @@ public class VirtualRelationshipService
         {
             SaveActiveProfileToFile(_activeProfileName);
         }
-        else
-        {
-            SaveLocalEntriesToFile();
-        }
-    }
-
-    private void SaveLocalEntriesToFile()
-    {
-        var filePath = GetStorageFilePath();
-        if (string.IsNullOrEmpty(filePath)) return;
-
-        try
-        {
-            var dir = Path.GetDirectoryName(filePath);
-            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
-            {
-                Directory.CreateDirectory(dir);
-            }
-
-            var localData = new LocalDatabaseRelationData
-            {
-                Relationships = new List<VirtualRelationshipEntry>(_entries),
-                NonRoutingTables = _confirmedNonRoutingTables.ToList(),
-                DismissedLookupTables = _dismissedLookupTables.ToList()
-            };
-
-            var json = JsonSerializer.Serialize(localData, new JsonSerializerOptions { WriteIndented = true });
-            File.WriteAllText(filePath, json);
-        }
-        catch { }
     }
 
     private void SaveActiveProfileToFile(string profileName)
     {
         try
         {
-            if (!Directory.Exists(ProfilesDirectoryPath))
+            if (!Directory.Exists(ProfilesDir))
             {
-                Directory.CreateDirectory(ProfilesDirectoryPath);
+                Directory.CreateDirectory(ProfilesDir);
             }
 
-            var profilePath = GetProfileFilePath(profileName);
+            var profilePath = ResolveProfileFilePath(profileName);
             RelationProfile profile;
             if (File.Exists(profilePath))
             {
@@ -505,6 +428,8 @@ public class VirtualRelationshipService
 
     public void AddCustomRelationship(Relationship rel)
     {
+        if (string.IsNullOrEmpty(_activeProfileName)) return;
+
         rel.Type = RelationshipType.UserDefined;
         rel.ConfidenceScore = 100;
         rel.MatchReason = "User defined custom relationship";
@@ -532,6 +457,8 @@ public class VirtualRelationshipService
 
     public void DeleteRelationship(VirtualRelationshipEntry entry)
     {
+        if (string.IsNullOrEmpty(_activeProfileName)) return;
+
         _entries.RemoveAll(e => string.Equals(e.Key, entry.Key, StringComparison.OrdinalIgnoreCase));
         SaveCurrentDatabaseEntries();
         SyncActiveToSchema();
@@ -540,11 +467,11 @@ public class VirtualRelationshipService
     public List<RelationProfileMetadata> GetAvailableProfiles()
     {
         var list = new List<RelationProfileMetadata>();
-        if (!Directory.Exists(ProfilesDirectoryPath)) return list;
+        if (!Directory.Exists(ProfilesDir)) return list;
 
         try
         {
-            var files = Directory.GetFiles(ProfilesDirectoryPath, "*.json");
+            var files = Directory.GetFiles(ProfilesDir, "*.json");
             foreach (var file in files)
             {
                 try
@@ -571,46 +498,48 @@ public class VirtualRelationshipService
         return list.OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase).ToList();
     }
 
-    public bool SaveAsNewProfile(string profileName, string? description = null, bool linkCurrentDb = true)
+    public bool SaveAsNewProfile(string profileName, string? description = null, bool copyCurrentEntries = true)
     {
         if (string.IsNullOrWhiteSpace(profileName)) return false;
 
         try
         {
-            if (!Directory.Exists(ProfilesDirectoryPath))
+            if (!Directory.Exists(ProfilesDir))
             {
-                Directory.CreateDirectory(ProfilesDirectoryPath);
+                Directory.CreateDirectory(ProfilesDir);
             }
 
             var cleanName = profileName.Trim();
+            bool shouldCopy = copyCurrentEntries && !string.IsNullOrEmpty(_activeProfileName);
+
             var profile = new RelationProfile
             {
                 Name = cleanName,
                 Description = description?.Trim(),
                 CreatedAt = DateTime.UtcNow,
                 LastModified = DateTime.UtcNow,
-                Relationships = new List<VirtualRelationshipEntry>(_entries),
-                NonRoutingTables = _confirmedNonRoutingTables.ToList(),
-                DismissedLookupTables = _dismissedLookupTables.ToList()
+                Relationships = shouldCopy ? new List<VirtualRelationshipEntry>(_entries) : new List<VirtualRelationshipEntry>(),
+                NonRoutingTables = shouldCopy ? _confirmedNonRoutingTables.ToList() : new List<string>(),
+                DismissedLookupTables = shouldCopy ? _dismissedLookupTables.ToList() : new List<string>()
             };
 
-            var filePath = GetProfileFilePath(cleanName);
+            var filePath = ResolveProfileFilePath(cleanName);
             var json = JsonSerializer.Serialize(profile, new JsonSerializerOptions { WriteIndented = true });
             File.WriteAllText(filePath, json);
 
-            if (linkCurrentDb)
+            SaveActiveProfileSelection(cleanName);
+            _activeProfileName = cleanName;
+
+            if (!shouldCopy)
             {
-                var key = GetDatabaseMappingKey();
-                if (key != null)
-                {
-                    var mappings = LoadMappings();
-                    mappings[key] = cleanName;
-                    SaveMappings(mappings);
-                    _activeProfileName = cleanName;
-                }
+                _entries.Clear();
+                _confirmedNonRoutingTables.Clear();
+                _dismissedLookupTables.Clear();
             }
 
+            DetectLookupTables();
             SyncActiveToSchema();
+            OnNonRoutingTablesChanged?.Invoke();
             return true;
         }
         catch
@@ -621,7 +550,7 @@ public class VirtualRelationshipService
 
     public void SwitchToProfile(string profileName)
     {
-        var profilePath = GetProfileFilePath(profileName);
+        var profilePath = ResolveProfileFilePath(profileName);
         if (!File.Exists(profilePath)) return;
 
         try
@@ -630,13 +559,7 @@ public class VirtualRelationshipService
             var profile = JsonSerializer.Deserialize<RelationProfile>(json, new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
             if (profile == null) return;
 
-            var key = GetDatabaseMappingKey();
-            if (key != null)
-            {
-                var mappings = LoadMappings();
-                mappings[key] = profile.Name;
-                SaveMappings(mappings);
-            }
+            SaveActiveProfileSelection(profile.Name);
 
             _activeProfileName = profile.Name;
             _entries.Clear();
@@ -663,26 +586,14 @@ public class VirtualRelationshipService
         catch { }
     }
 
-    public void SwitchToLocal()
+    public void SwitchToNone()
     {
-        var key = GetDatabaseMappingKey();
-        if (key != null)
-        {
-            var mappings = LoadMappings();
-            mappings.Remove(key);
-            SaveMappings(mappings);
-        }
+        SaveActiveProfileSelection(null);
 
-        _activeProfileName = null;
         LoadCurrentDatabaseEntries();
         DetectLookupTables();
         SyncActiveToSchema();
         OnNonRoutingTablesChanged?.Invoke();
-    }
-
-    public void DetachToLocal(bool keepCopy = false)
-    {
-        SwitchToLocal();
     }
 
     // ==========================================
@@ -711,6 +622,8 @@ public class VirtualRelationshipService
 
     public void ConfirmLookupTable(string tableName)
     {
+        if (string.IsNullOrEmpty(_activeProfileName)) return;
+
         var norm = NormalizeFullTableName(tableName);
         var fullKey = _schemaService.FindRelationObject(tableName)?.FullName ?? tableName;
         _confirmedNonRoutingTables.Add(fullKey);
@@ -723,6 +636,8 @@ public class VirtualRelationshipService
 
     public void ConfirmAllLookupTables()
     {
+        if (string.IsNullOrEmpty(_activeProfileName)) return;
+
         foreach (var item in _suggestedLookupTables.ToList())
         {
             _confirmedNonRoutingTables.Add(item.TableName);
@@ -735,6 +650,8 @@ public class VirtualRelationshipService
 
     public void DismissLookupTable(string tableName)
     {
+        if (string.IsNullOrEmpty(_activeProfileName)) return;
+
         var norm = NormalizeFullTableName(tableName);
         var fullKey = _schemaService.FindRelationObject(tableName)?.FullName ?? tableName;
         _dismissedLookupTables.Add(fullKey);
@@ -747,6 +664,8 @@ public class VirtualRelationshipService
 
     public void AddCustomNonRoutingTable(string tableName)
     {
+        if (string.IsNullOrEmpty(_activeProfileName)) return;
+
         var norm = NormalizeFullTableName(tableName);
         var fullKey = _schemaService.FindRelationObject(tableName)?.FullName ?? tableName;
         _confirmedNonRoutingTables.Add(fullKey);
@@ -759,6 +678,8 @@ public class VirtualRelationshipService
 
     public void RemoveNonRoutingTable(string tableName)
     {
+        if (string.IsNullOrEmpty(_activeProfileName)) return;
+
         var norm = NormalizeFullTableName(tableName);
         _confirmedNonRoutingTables.RemoveWhere(t => 
             string.Equals(t, tableName, StringComparison.OrdinalIgnoreCase) || 
@@ -771,6 +692,8 @@ public class VirtualRelationshipService
 
     public void RestoreDismissedLookupTable(string tableName)
     {
+        if (string.IsNullOrEmpty(_activeProfileName)) return;
+
         var norm = NormalizeFullTableName(tableName);
         _dismissedLookupTables.RemoveWhere(t => 
             string.Equals(t, tableName, StringComparison.OrdinalIgnoreCase) || 
@@ -783,25 +706,19 @@ public class VirtualRelationshipService
 
     public void DeleteProfile(string profileName)
     {
-        var profilePath = GetProfileFilePath(profileName);
+        var profilePath = ResolveProfileFilePath(profileName);
         if (File.Exists(profilePath))
         {
             try { File.Delete(profilePath); } catch { }
         }
 
-        var mappings = LoadMappings();
-        var toRemove = mappings.Where(kvp => string.Equals(kvp.Value, profileName, StringComparison.OrdinalIgnoreCase)).Select(kvp => kvp.Key).ToList();
-        if (toRemove.Count > 0)
-        {
-            foreach (var k in toRemove) mappings.Remove(k);
-            SaveMappings(mappings);
-        }
-
         if (string.Equals(_activeProfileName, profileName, StringComparison.OrdinalIgnoreCase))
         {
-            _activeProfileName = null;
+            SaveActiveProfileSelection(null);
             LoadCurrentDatabaseEntries();
+            DetectLookupTables();
             SyncActiveToSchema();
+            OnNonRoutingTablesChanged?.Invoke();
         }
         else
         {
@@ -817,8 +734,8 @@ public class VirtualRelationshipService
         {
             exportModel = new RelationProfile
             {
-                Name = _activeProfileName ?? $"Local_{_schemaService.ActiveDatabase}",
-                Description = _activeProfileName != null ? "Exported Relation Profile from ExploreDB" : $"Local relationships for {_schemaService.ActiveDatabase}",
+                Name = _activeProfileName ?? "Exported_Relations",
+                Description = "Exported Relation Profile from ExploreDB",
                 CreatedAt = DateTime.UtcNow,
                 LastModified = DateTime.UtcNow,
                 ExportedAt = DateTime.UtcNow,
@@ -830,7 +747,7 @@ public class VirtualRelationshipService
         }
         else
         {
-            var profilePath = GetProfileFilePath(profileName);
+            var profilePath = ResolveProfileFilePath(profileName);
             if (File.Exists(profilePath))
             {
                 try
@@ -939,7 +856,7 @@ public class VirtualRelationshipService
         return summary;
     }
 
-    public void ExecuteImport(RelationProfileImportSummary summary, string targetProfileName, bool asNewProfile, bool linkToCurrentDb)
+    public void ExecuteImport(RelationProfileImportSummary summary, string targetProfileName, bool asNewProfile)
     {
         if (summary.ImportedEntries == null || summary.ImportedEntries.Count == 0) return;
 
@@ -957,49 +874,37 @@ public class VirtualRelationshipService
                 DismissedLookupTables = summary.ImportedDismissedLookupTables?.ToList() ?? new()
             };
 
-            if (!Directory.Exists(ProfilesDirectoryPath))
+            if (!Directory.Exists(ProfilesDir))
             {
-                Directory.CreateDirectory(ProfilesDirectoryPath);
+                Directory.CreateDirectory(ProfilesDir);
             }
 
-            var filePath = GetProfileFilePath(cleanName);
+            var filePath = ResolveProfileFilePath(cleanName);
             var json = JsonSerializer.Serialize(profile, new JsonSerializerOptions { WriteIndented = true });
             File.WriteAllText(filePath, json);
 
-            if (linkToCurrentDb)
-            {
-                var key = GetDatabaseMappingKey();
-                if (key != null)
-                {
-                    var mappings = LoadMappings();
-                    mappings[key] = cleanName;
-                    SaveMappings(mappings);
-                    _activeProfileName = cleanName;
-                }
-                _entries.Clear();
-                _entries.AddRange(summary.ImportedEntries);
+            SaveActiveProfileSelection(cleanName);
+            _activeProfileName = cleanName;
 
-                _confirmedNonRoutingTables.Clear();
-                if (summary.ImportedNonRoutingTables != null)
-                {
-                    foreach (var t in summary.ImportedNonRoutingTables) _confirmedNonRoutingTables.Add(t);
-                }
-                _dismissedLookupTables.Clear();
-                if (summary.ImportedDismissedLookupTables != null)
-                {
-                    foreach (var t in summary.ImportedDismissedLookupTables) _dismissedLookupTables.Add(t);
-                }
+            _entries.Clear();
+            _entries.AddRange(summary.ImportedEntries);
 
-                DetectLookupTables();
-                SyncActiveToSchema();
-                OnNonRoutingTablesChanged?.Invoke();
-            }
-            else
+            _confirmedNonRoutingTables.Clear();
+            if (summary.ImportedNonRoutingTables != null)
             {
-                OnVirtualRelationshipsChanged?.Invoke();
+                foreach (var t in summary.ImportedNonRoutingTables) _confirmedNonRoutingTables.Add(t);
             }
+            _dismissedLookupTables.Clear();
+            if (summary.ImportedDismissedLookupTables != null)
+            {
+                foreach (var t in summary.ImportedDismissedLookupTables) _dismissedLookupTables.Add(t);
+            }
+
+            DetectLookupTables();
+            SyncActiveToSchema();
+            OnNonRoutingTablesChanged?.Invoke();
         }
-        else
+        else if (!string.IsNullOrEmpty(_activeProfileName))
         {
             var existingKeys = new HashSet<string>(_entries.Select(e => e.Key), StringComparer.OrdinalIgnoreCase);
             foreach (var entry in summary.ImportedEntries)

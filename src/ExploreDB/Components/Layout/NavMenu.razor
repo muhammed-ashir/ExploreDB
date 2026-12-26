@@ -4,6 +4,7 @@
 @inject SchemaService SchemaService
 @inject ThemeService ThemeService
 @inject UserSettingsService UserSettingsService
+@inject VirtualRelationshipService VirtualRelationshipService
 @inject IJSRuntime JS
 @implements IDisposable
 
@@ -208,6 +209,102 @@
             </a>
         </div>
     </div>
+
+    <div class="sidebar-profile-footer flex-shrink-0 px-3 py-2">
+        <div class="position-relative">
+            <button type="button"
+                    class="sidebar-profile-trigger d-flex align-items-center justify-content-between gap-2"
+                    @onclick="ToggleProfileDropdown"
+                    title="@(string.IsNullOrEmpty(ActiveProfileName) ? "Relation Profile: No Virtual Relations (Physical FKs only)" : $"Relation Profile: {ActiveProfileName} ({ActiveVirtualCount} {(ActiveVirtualCount == 1 ? "link" : "links")})")">
+                <span class="text-truncate fw-semibold @(string.IsNullOrEmpty(ActiveProfileName) ? "text-muted" : "text-info")" style="font-size: 0.82rem; min-width: 0;">
+                    @(string.IsNullOrEmpty(ActiveProfileName) ? "No Virtual Relations" : ActiveProfileName)
+                </span>
+                <i class="bi @(IsProfileDropdownOpen ? "bi-chevron-down" : "bi-chevron-up") text-muted flex-shrink-0" style="font-size: 0.75rem;"></i>
+            </button>
+
+            @if (IsProfileDropdownOpen)
+            {
+                <div class="position-fixed top-0 start-0 w-100 h-100" style="z-index: 1040;" @onclick="CloseProfileDropdown"></div>
+                <div class="sidebar-profile-menu shadow-lg p-2 custom-scrollbar-light custom-scrollbar-solid-track">
+                    <div class="px-2 py-1 d-flex align-items-center justify-content-between">
+                        <span class="sidebar-profile-menu-heading">Relation Profile</span>
+                        <button type="button"
+                                class="btn btn-link btn-sm p-0 text-decoration-none"
+                                style="font-size: 0.7rem;"
+                                title="Open Virtual Relationships to import or edit rules"
+                                @onclick="OpenVirtualRelationshipsPage">
+                            Manage
+                        </button>
+                    </div>
+
+                    @if (AvailableProfiles.Count >= 4)
+                    {
+                        <div class="px-1 pb-2">
+                            <input type="text"
+                                   class="form-control form-control-sm"
+                                   placeholder="Filter profiles..."
+                                   @bind="ProfileSearch"
+                                   @bind:event="oninput"
+                                   style="font-size: 0.78rem; background-color: var(--app-input-bg); color: var(--app-input-text); border-color: var(--app-input-border);" />
+                        </div>
+                    }
+
+                    <button type="button"
+                            class="sidebar-profile-option @(string.IsNullOrEmpty(ActiveProfileName) ? "is-selected" : "")"
+                            @onclick="OnSelectNoneProfile">
+                        <div class="fw-semibold text-truncate" style="font-size: 0.8rem;">No Virtual Relations</div>
+                        <div class="sidebar-profile-subtext text-truncate">Physical foreign keys only</div>
+                    </button>
+
+                    @if (AvailableProfiles.Count > 0)
+                    {
+                        <div class="sidebar-profile-menu-divider my-1"></div>
+                        <div class="px-2 py-1 sidebar-profile-menu-heading">Shared Profiles</div>
+
+                        var filteredProfiles = string.IsNullOrWhiteSpace(ProfileSearch)
+                            ? AvailableProfiles
+                            : AvailableProfiles.Where(p => p.Name.Contains(ProfileSearch, StringComparison.OrdinalIgnoreCase)).ToList();
+
+                        if (filteredProfiles.Count > 0)
+                        {
+                            foreach (var p in filteredProfiles)
+                            {
+                                var isSelected = string.Equals(ActiveProfileName, p.Name, StringComparison.OrdinalIgnoreCase);
+                                <div class="sidebar-profile-row @(isSelected ? "is-selected" : "")">
+                                    <button type="button"
+                                            class="sidebar-profile-row-btn"
+                                            @onclick="() => OnSelectSharedProfile(p.Name)"
+                                            title="@p.Name">
+                                        <div class="fw-semibold text-truncate" style="font-size: 0.8rem;">@p.Name</div>
+                                        <div class="sidebar-profile-subtext text-truncate">
+                                            @p.EntryCount @(p.EntryCount == 1 ? "relation" : "relations")
+                                        </div>
+                                    </button>
+                                    <button type="button"
+                                            class="sidebar-profile-del-btn @(isSelected ? "is-selected" : "")"
+                                            title="Delete profile '@p.Name'"
+                                            @onclick="() => OnDeleteProfileClicked(p.Name)"
+                                            @onclick:stopPropagation>
+                                        <i class="bi bi-trash3"></i>
+                                    </button>
+                                </div>
+                            }
+                        }
+                        else
+                        {
+                            <div class="px-2 py-2 text-muted text-center" style="font-size: 0.76rem;">No matching profiles</div>
+                        }
+                    }
+                    else
+                    {
+                        <div class="px-2 py-2 text-muted" style="font-size: 0.74rem;">
+                            No shared profiles yet. Open Virtual Relationships to create or import one.
+                        </div>
+                    }
+                </div>
+            }
+        </div>
+    </div>
 </div>
 
 @code {
@@ -225,6 +322,13 @@
     private bool IsExplorersExpanded = false;
 
     [Parameter] public EventCallback<ConnectionService.SavedConnection> OnRequestDisconnect { get; set; }
+    [Parameter] public EventCallback<string> OnRequestDeleteRelationProfile { get; set; }
+
+    private string? ActiveProfileName => VirtualRelationshipService?.ActiveProfileName;
+    private int ActiveVirtualCount => VirtualRelationshipService?.GetActiveVirtualEntries().Count ?? 0;
+    private bool IsProfileDropdownOpen = false;
+    private string ProfileSearch = "";
+    private List<RelationProfileMetadata> AvailableProfiles = new();
 
     private readonly Dictionary<string, CachedServerDbList> _dbListCache = new(StringComparer.OrdinalIgnoreCase);
     private static readonly TimeSpan DbListCacheTtl = TimeSpan.FromSeconds(60);
@@ -260,6 +364,9 @@
         ConnectionService.OnConnectionChanged += OnConnectionChangedHandler;
         ConnectionService.OnSavedConnectionsChanged += OnSavedConnectionsChangedHandler;
         ThemeService.OnThemeChanged += HandleThemeChanged;
+        VirtualRelationshipService.OnVirtualRelationshipsChanged += HandleProfileStateChanged;
+        VirtualRelationshipService.OnNonRoutingTablesChanged += HandleProfileStateChanged;
+        RefreshAvailableProfiles();
         CurrentUrl = Nav.Uri;
         if (IsAnyExplorerActive)
         {
@@ -642,6 +749,8 @@
     private void OnLocationChanged(object? sender, LocationChangedEventArgs e)
     {
         CurrentUrl = e.Location;
+        IsProfileDropdownOpen = false;
+        ProfileSearch = "";
         if (IsAnyExplorerActive)
         {
             IsExplorersExpanded = true;
@@ -671,6 +780,74 @@
         });
     }
 
+    private void HandleProfileStateChanged()
+    {
+        if (_disposed) return;
+        InvokeAsync(() =>
+        {
+            if (_disposed) return;
+            RefreshAvailableProfiles();
+            StateHasChanged();
+        });
+    }
+
+    private void RefreshAvailableProfiles()
+    {
+        AvailableProfiles = VirtualRelationshipService?.GetAvailableProfiles() ?? new List<RelationProfileMetadata>();
+    }
+
+    private void ToggleProfileDropdown()
+    {
+        IsProfileDropdownOpen = !IsProfileDropdownOpen;
+        if (IsProfileDropdownOpen)
+        {
+            ProfileSearch = "";
+            RefreshAvailableProfiles();
+        }
+    }
+
+    private void CloseProfileDropdown()
+    {
+        IsProfileDropdownOpen = false;
+        ProfileSearch = "";
+    }
+
+    private void OpenVirtualRelationshipsPage()
+    {
+        CloseProfileDropdown();
+        Nav.NavigateTo("relationships");
+    }
+
+    private void OnSelectNoneProfile()
+    {
+        CloseProfileDropdown();
+        if (!string.IsNullOrEmpty(ActiveProfileName))
+        {
+            VirtualRelationshipService.SwitchToNone();
+        }
+    }
+
+    private void OnSelectSharedProfile(string profileName)
+    {
+        CloseProfileDropdown();
+        if (!string.Equals(ActiveProfileName, profileName, StringComparison.OrdinalIgnoreCase))
+        {
+            VirtualRelationshipService.SwitchToProfile(profileName);
+        }
+    }
+
+    private async Task OnDeleteProfileClicked(string profileName)
+    {
+        CloseProfileDropdown();
+        if (OnRequestDeleteRelationProfile.HasDelegate)
+        {
+            await OnRequestDeleteRelationProfile.InvokeAsync(profileName);
+            return;
+        }
+
+        VirtualRelationshipService.DeleteProfile(profileName);
+    }
+
     public void Dispose()
     {
         _disposed = true;
@@ -679,5 +856,7 @@
         ConnectionService.OnConnectionChanged -= OnConnectionChangedHandler;
         ConnectionService.OnSavedConnectionsChanged -= OnSavedConnectionsChangedHandler;
         ThemeService.OnThemeChanged -= HandleThemeChanged;
+        VirtualRelationshipService.OnVirtualRelationshipsChanged -= HandleProfileStateChanged;
+        VirtualRelationshipService.OnNonRoutingTablesChanged -= HandleProfileStateChanged;
     }
 }
