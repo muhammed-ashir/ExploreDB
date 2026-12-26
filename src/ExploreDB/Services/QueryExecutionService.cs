@@ -58,34 +58,39 @@ public class QueryExecutionService
         var tab = request.Tab;
         if (tab.IsExecuting) return;
 
-        if (string.IsNullOrWhiteSpace(request.QueryText))
+        void ShowPreExecutionMessage(string message, bool isError = true, bool ensureVisible = true)
         {
-            tab.AddMessage(new QueryOutputMessage("Error: Query is empty.", isError: true));
+            if (ensureVisible)
+            {
+                tab.HasExecuted = true;
+                tab.ResultSets.Clear();
+                tab.ClearMessages();
+            }
+            if (tab.HasExecuted)
+            {
+                tab.IsResultsMinimized = false;
+            }
+            tab.AddMessage(isError ? new QueryOutputMessage(message, isError: true) : new QueryOutputMessage(message));
             request.SetActiveResultTab?.Invoke("Messages");
             request.NotifyUi?.Invoke();
+        }
+
+        if (string.IsNullOrWhiteSpace(request.QueryText))
+        {
+            ShowPreExecutionMessage("Error: Query is empty.", isError: true, ensureVisible: false);
             return;
         }
 
         if (string.IsNullOrEmpty(tab.ConnectionString))
         {
-            tab.HasExecuted = true;
-            tab.ResultSets.Clear();
-            tab.ClearMessages();
-            tab.AddMessage(new QueryOutputMessage("Error: Tab is disconnected. Please connect to a server using the plug icon in the top right.", isError: true));
-            request.SetActiveResultTab?.Invoke("Messages");
-            request.NotifyUi?.Invoke();
+            ShowPreExecutionMessage("Error: Tab is disconnected. Please connect to a server using the plug icon in the top right.");
             return;
         }
 
         string effectiveConnStr = ConnectionService.EnsureOptimalConnectionString(tab.ConnectionString, out string catalog);
         if (string.IsNullOrEmpty(catalog))
         {
-            tab.HasExecuted = true;
-            tab.ResultSets.Clear();
-            tab.ClearMessages();
-            tab.AddMessage(new QueryOutputMessage("Error: No database selected. Please select a database from the sidebar before executing.", isError: true));
-            request.SetActiveResultTab?.Invoke("Messages");
-            request.NotifyUi?.Invoke();
+            ShowPreExecutionMessage("Error: No database selected. Please select a database from the sidebar before executing.");
             return;
         }
 
@@ -97,24 +102,14 @@ public class QueryExecutionService
             bool allowNonSelect = _config.GetValue<bool>("AllowNonSelectQueries", false);
             if (!allowNonSelect)
             {
-                tab.HasExecuted = true;
-                tab.ResultSets.Clear();
-                tab.ClearMessages();
-                tab.AddMessage(new QueryOutputMessage("Error: Execution of non-SELECT statements is disabled.", isError: true));
-                request.SetActiveResultTab?.Invoke("Messages");
-                request.NotifyUi?.Invoke();
+                ShowPreExecutionMessage("Error: Execution of non-SELECT statements is disabled.");
                 return;
             }
 
             bool confirm = await request.ConfirmDangerousQueryAsync();
             if (!confirm)
             {
-                tab.HasExecuted = true;
-                tab.ResultSets.Clear();
-                tab.ClearMessages();
-                tab.AddMessage("Execution cancelled by user.");
-                request.SetActiveResultTab?.Invoke("Messages");
-                request.NotifyUi?.Invoke();
+                ShowPreExecutionMessage("Execution cancelled by user.", isError: false);
                 return;
             }
         }
@@ -129,6 +124,7 @@ public class QueryExecutionService
         tab.IsExecuting = true;
         tab.IsCancelling = false;
         tab.HasExecuted = true;
+        tab.IsResultsMinimized = false;
         tab.ExecElapsedSeconds = 0;
         tab.ExecutionStartedUtc = DateTime.UtcNow;
         tab.QueryCts = cts;
