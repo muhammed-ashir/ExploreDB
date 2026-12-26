@@ -235,9 +235,8 @@ else
         MatchWholeWord,
         ExactMatch,
         (ShowDml ? 1 : 0) | (ShowDdl ? 2 : 0) | (OnlyDisabled ? 4 : 0),
-        (tr, term) => SchemaObjectSearchHelper.MatchesTrimmed(tr.Name, tr.Schema, term, CaseSensitive, MatchWholeWord, ExactMatch) ||
-                      (!string.IsNullOrEmpty(tr.ParentName) &&
-                       SchemaObjectSearchHelper.MatchesTrimmed(tr.ParentName, tr.ParentSchema, term, CaseSensitive, MatchWholeWord, ExactMatch)),
+        (tr, term) => SchemaObjectSearchHelper.GetDualMatchRank(
+            tr.Name, tr.Schema, tr.ParentName, tr.ParentSchema, term, CaseSensitive, MatchWholeWord, ExactMatch),
         tr => ((ShowDml && tr.ParentClass == "DML") || (ShowDdl && tr.ParentClass == "DDL")) &&
               (!OnlyDisabled || tr.IsDisabled));
 

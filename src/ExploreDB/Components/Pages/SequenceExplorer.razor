@@ -216,7 +216,8 @@ else
         MatchWholeWord,
         ExactMatch,
         (OnlyCycling ? 1 : 0) | (OnlyExhausted ? 2 : 0),
-        (s, term) => SchemaObjectSearchHelper.MatchesTrimmed(s.Name, s.Schema, term, CaseSensitive, MatchWholeWord, ExactMatch),
+        s => s.Name,
+        s => s.Schema,
         s => (!OnlyCycling || s.IsCycling) && (!OnlyExhausted || s.IsExhausted));
 
     protected override void OnInitialized()

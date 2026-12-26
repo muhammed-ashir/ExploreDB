@@ -14,6 +14,7 @@ public sealed class QueryBuilderObjectEntry
     public string CheckboxId { get; init; } = string.Empty;
     public string TooltipHtml { get; init; } = string.Empty;
     public bool ObjectMatched { get; set; }
+    public string? MatchedColumnHint { get; set; }
 }
 
 /// <summary>
@@ -102,6 +103,13 @@ public sealed class QueryBuilderFilterCache
         _filtered.Clear();
         bool hasSearch = trimmedTerm.Length > 0;
 
+        List<QueryBuilderObjectEntry>? exactMatches = null;
+        List<QueryBuilderObjectEntry>? startsWithMatches = null;
+        List<QueryBuilderObjectEntry>? tokenStartsWithMatches = null;
+        List<QueryBuilderObjectEntry>? containsMatches = null;
+        List<QueryBuilderObjectEntry>? schemaMatches = null;
+        List<QueryBuilderObjectEntry>? columnOnlyMatches = null;
+
         for (int i = 0; i < _allEntries.Count; i++)
         {
             var entry = _allEntries[i];
@@ -113,31 +121,114 @@ public sealed class QueryBuilderFilterCache
                 if (objectTypeEnabled)
                 {
                     entry.ObjectMatched = true;
+                    entry.MatchedColumnHint = null;
                     _filtered.Add(entry);
                 }
                 continue;
             }
 
-            bool objectMatches = objectTypeEnabled &&
-                SchemaObjectSearchHelper.MatchesTrimmed(obj.Name, obj.Schema, trimmedTerm, caseSensitive, matchWholeWord, exactMatch);
+            int rank = objectTypeEnabled
+                ? SchemaObjectSearchHelper.GetMatchRank(obj.Name, obj.Schema, trimmedTerm, caseSensitive, matchWholeWord, exactMatch)
+                : SchemaObjectSearchHelper.RankNoMatch;
 
-            if (objectMatches)
+            if (rank != SchemaObjectSearchHelper.RankNoMatch)
             {
                 entry.ObjectMatched = true;
-                _filtered.Add(entry);
+                entry.MatchedColumnHint = null;
+
+                switch (rank)
+                {
+                    case SchemaObjectSearchHelper.RankExact:
+                        (exactMatches ??= new()).Add(entry);
+                        break;
+                    case SchemaObjectSearchHelper.RankStartsWith:
+                        (startsWithMatches ??= new()).Add(entry);
+                        break;
+                    case SchemaObjectSearchHelper.RankTokenStartsWith:
+                        (tokenStartsWithMatches ??= new()).Add(entry);
+                        break;
+                    case SchemaObjectSearchHelper.RankContains:
+                        (containsMatches ??= new()).Add(entry);
+                        break;
+                    default:
+                        (schemaMatches ??= new()).Add(entry);
+                        break;
+                }
                 continue;
             }
 
-            if (searchInColumns && AnyColumnMatches(obj.Columns, trimmedTerm, caseSensitive, matchWholeWord, exactMatch))
+            if (searchInColumns)
             {
-                entry.ObjectMatched = false;
-                _filtered.Add(entry);
+                string? colHint = FindMatchedColumnHint(obj.Columns, trimmedTerm, caseSensitive, matchWholeWord, exactMatch);
+                if (colHint != null)
+                {
+                    entry.ObjectMatched = false;
+                    entry.MatchedColumnHint = colHint;
+                    (columnOnlyMatches ??= new()).Add(entry);
+                }
             }
+        }
+
+        if (hasSearch)
+        {
+            if (exactMatches != null) _filtered.AddRange(exactMatches);
+            if (startsWithMatches != null) AppendStableByNameLength(startsWithMatches, _filtered);
+            if (tokenStartsWithMatches != null) AppendStableByNameLength(tokenStartsWithMatches, _filtered);
+            if (containsMatches != null) _filtered.AddRange(containsMatches);
+            if (schemaMatches != null) _filtered.AddRange(schemaMatches);
+            if (columnOnlyMatches != null) _filtered.AddRange(columnOnlyMatches);
         }
 
         _filteredSnapshot = _filtered.Count == 0 ? Array.Empty<QueryBuilderObjectEntry>() : _filtered.ToArray();
         resultsUpdated = true;
         return _filteredSnapshot;
+    }
+
+    private static void AppendStableByNameLength(List<QueryBuilderObjectEntry> source, List<QueryBuilderObjectEntry> destination)
+    {
+        if (source.Count > 1)
+        {
+            for (int i = 1; i < source.Count; i++)
+            {
+                var key = source[i];
+                int keyLen = key.Object.Name.Length;
+                int j = i - 1;
+                while (j >= 0 && source[j].Object.Name.Length > keyLen)
+                {
+                    source[j + 1] = source[j];
+                    j--;
+                }
+                source[j + 1] = key;
+            }
+        }
+
+        destination.AddRange(source);
+    }
+
+    private static string? FindMatchedColumnHint(
+        List<ColumnInfo> columns,
+        string trimmedTerm,
+        bool caseSensitive,
+        bool matchWholeWord,
+        bool exactMatch)
+    {
+        string? firstMatch = null;
+        int matchCount = 0;
+
+        for (int i = 0; i < columns.Count; i++)
+        {
+            string colName = columns[i].Name;
+            if (SchemaObjectSearchHelper.MatchesColumnName(colName, trimmedTerm, caseSensitive, matchWholeWord, exactMatch))
+            {
+                firstMatch ??= colName;
+                matchCount++;
+            }
+        }
+
+        if (matchCount == 0)
+            return null;
+
+        return matchCount == 1 ? firstMatch : $"{firstMatch} (+{matchCount - 1})";
     }
 
     public static IReadOnlyList<ColumnInfo> GetMatchingColumns(

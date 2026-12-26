@@ -214,7 +214,8 @@ else
         MatchWholeWord,
         ExactMatch,
         (ShowTableTypes ? 1 : 0) | (ShowAliasTypes ? 2 : 0),
-        (t, term) => SchemaObjectSearchHelper.MatchesTrimmed(t.Name, t.Schema, term, CaseSensitive, MatchWholeWord, ExactMatch),
+        t => t.Name,
+        t => t.Schema,
         t => (ShowTableTypes && t.IsTableType) || (ShowAliasTypes && !t.IsTableType));
 
     protected override void OnInitialized()

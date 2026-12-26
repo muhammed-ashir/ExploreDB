@@ -28,6 +28,56 @@ public sealed class ExplorerFilterCache<T>
         int extraFlags,
         Func<T, string, bool> searchPredicate,
         Func<T, bool>? baseFilter = null)
+        => GetFilteredCore(source, searchTerm, caseSensitive, matchWholeWord, exactMatch, extraFlags, searchPredicate, rankEvaluator: null, baseFilter);
+
+    public IReadOnlyList<T> GetFiltered(
+        IReadOnlyList<T> source,
+        string? searchTerm,
+        bool caseSensitive,
+        bool matchWholeWord,
+        bool exactMatch,
+        int extraFlags,
+        Func<T, string?> nameSelector,
+        Func<T, string?> schemaSelector,
+        Func<T, bool>? baseFilter = null)
+        => GetFilteredCore(
+            source,
+            searchTerm,
+            caseSensitive,
+            matchWholeWord,
+            exactMatch,
+            extraFlags,
+            searchPredicate: null,
+            rankEvaluator: (item, term) =>
+            {
+                string? name = nameSelector(item);
+                int rank = SchemaObjectSearchHelper.GetMatchRank(name, schemaSelector(item), term, caseSensitive, matchWholeWord, exactMatch);
+                int sortLen = rank <= SchemaObjectSearchHelper.RankTokenStartsWith ? (name?.Length ?? 0) : int.MaxValue;
+                return (rank, sortLen);
+            },
+            baseFilter);
+
+    public IReadOnlyList<T> GetFiltered(
+        IReadOnlyList<T> source,
+        string? searchTerm,
+        bool caseSensitive,
+        bool matchWholeWord,
+        bool exactMatch,
+        int extraFlags,
+        Func<T, string, (int Rank, int SortLen)> rankEvaluator,
+        Func<T, bool>? baseFilter = null)
+        => GetFilteredCore(source, searchTerm, caseSensitive, matchWholeWord, exactMatch, extraFlags, searchPredicate: null, rankEvaluator, baseFilter);
+
+    private IReadOnlyList<T> GetFilteredCore(
+        IReadOnlyList<T> source,
+        string? searchTerm,
+        bool caseSensitive,
+        bool matchWholeWord,
+        bool exactMatch,
+        int extraFlags,
+        Func<T, string, bool>? searchPredicate,
+        Func<T, string, (int Rank, int SortLen)>? rankEvaluator,
+        Func<T, bool>? baseFilter)
     {
         bool hasBaseFilter = baseFilter != null;
         string normalizedTerm = string.IsNullOrWhiteSpace(searchTerm) ? string.Empty : searchTerm.Trim();
@@ -66,12 +116,47 @@ public sealed class ExplorerFilterCache<T>
             return _filtered;
         }
 
+        if (hasSearch && rankEvaluator != null)
+        {
+            var ranked = new List<(T Item, int Rank, int SortLen, int Index)>();
+            for (int i = 0; i < source.Count; i++)
+            {
+                var item = source[i];
+                if (baseFilter != null && !baseFilter(item))
+                    continue;
+
+                var eval = rankEvaluator(item, normalizedTerm);
+                if (eval.Rank != SchemaObjectSearchHelper.RankNoMatch)
+                    ranked.Add((item, eval.Rank, eval.SortLen, i));
+            }
+
+            if (ranked.Count > 1)
+            {
+                ranked.Sort(static (a, b) =>
+                {
+                    int c = a.Rank.CompareTo(b.Rank);
+                    if (c != 0) return c;
+                    c = a.SortLen.CompareTo(b.SortLen);
+                    if (c != 0) return c;
+                    return a.Index.CompareTo(b.Index);
+                });
+            }
+
+            if (_filtered.Capacity < ranked.Count)
+                _filtered.Capacity = ranked.Count;
+
+            for (int i = 0; i < ranked.Count; i++)
+                _filtered.Add(ranked[i].Item);
+
+            return _filtered;
+        }
+
         for (int i = 0; i < source.Count; i++)
         {
             var item = source[i];
             if (baseFilter != null && !baseFilter(item))
                 continue;
-            if (!hasSearch || searchPredicate(item, normalizedTerm))
+            if (!hasSearch || (searchPredicate != null && searchPredicate(item, normalizedTerm)))
                 _filtered.Add(item);
         }
 

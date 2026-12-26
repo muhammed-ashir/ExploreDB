@@ -216,7 +216,8 @@ else
         MatchWholeWord,
         ExactMatch,
         (ShowLocal ? 1 : 0) | (ShowExternal ? 2 : 0),
-        (s, term) => SchemaObjectSearchHelper.MatchesTrimmed(s.Name, s.Schema, term, CaseSensitive, MatchWholeWord, ExactMatch),
+        s => s.Name,
+        s => s.Schema,
         s => (ShowLocal && !s.IsCrossDatabase) || (ShowExternal && s.IsCrossDatabase));
 
     protected override void OnInitialized()

@@ -189,7 +189,7 @@ else
                                                     <div class="p-1 mb-1">
                                                         <input type="text" class="form-control form-control-sm" style="background: var(--app-input-bg); color: var(--app-input-text); border: 1px solid var(--app-input-border);" placeholder="Search tables..." @bind="TargetTableSearch" @bind:event="oninput" @onclick:stopPropagation />
                                                     </div>
-                                                    @foreach (var table in SchemaService.Tables.Where(t => SchemaObjectSearchHelper.Matches(t.Name, t.Schema, TargetTableSearch, caseSensitive: false, matchWholeWord: false, exactMatch: false)))
+                                                    @foreach (var table in SchemaObjectSearchHelper.FilterAndRank(SchemaService.Tables, t => t.Name, t => t.Schema, TargetTableSearch))
                                                         {
                                                             <button class="dropdown-item py-1 text-truncate @(TargetTable == table.FullName ? "bg-primary bg-opacity-25 rounded-1" : "rounded-1")" type="button" 
                                                                     style="color: var(--app-text);"
@@ -312,6 +312,13 @@ else
                                                             }
                                                             <span class="table-title-text fw-bold">@table.Name</span>
                                                         </span>
+                                                        @if (!result.ObjectMatched && !string.IsNullOrEmpty(result.MatchedColumnHint))
+                                                        {
+                                                            <span class="ms-2 flex-shrink-0 text-truncate"
+                                                                  style="max-width: 45%; font-size: 0.65rem; font-weight: 400; color: var(--app-text-muted); opacity: 0.85;">
+                                                                col: @result.MatchedColumnHint
+                                                            </span>
+                                                        }
                                                     </span>
                                                 </button>
                                             </div>
@@ -1351,11 +1358,11 @@ else
                                             <div class="position-fixed top-0 start-0 w-100 h-100" style="z-index: 1070;" @onclick="CloseAllCustomDropdowns"></div>
                                             <div class="dropdown-menu show w-100 shadow-lg p-0 mt-1 custom-scrollbar-light custom-scrollbar-solid-track" style="position: absolute; top: 100%; left: 0; z-index: 1080; max-height: 200px; overflow-y: auto; overscroll-behavior: contain; background-color: var(--app-dropdown-bg); border-color: var(--app-border);">
                                                 @{
-                                                    var filteredFromTables = SchemaService.GetAllRelationObjects()
-                                                        .Where(t => SchemaObjectSearchHelper.Matches(t.Name, t.Schema, CustomRelFromTableSearch, caseSensitive: false, matchWholeWord: false, exactMatch: false))
-                                                        .OrderBy(t => t.IsView)
-                                                        .ThenBy(t => t.Name)
-                                                        .ToList();
+                                                    var filteredFromTables = SchemaObjectSearchHelper.FilterAndRank(
+                                                        SchemaService.GetAllRelationObjects().OrderBy(t => t.IsView).ThenBy(t => t.Name),
+                                                        t => t.Name,
+                                                        t => t.Schema,
+                                                        CustomRelFromTableSearch);
                                                 }
                                                 @if (filteredFromTables.Any())
                                                 {
@@ -1496,11 +1503,11 @@ else
                                             <div class="position-fixed top-0 start-0 w-100 h-100" style="z-index: 1070;" @onclick="CloseAllCustomDropdowns"></div>
                                             <div class="dropdown-menu show w-100 shadow-lg p-0 mt-1 custom-scrollbar-light custom-scrollbar-solid-track" style="position: absolute; top: 100%; left: 0; z-index: 1080; max-height: 200px; overflow-y: auto; overscroll-behavior: contain; background-color: var(--app-dropdown-bg); border-color: var(--app-border);">
                                                 @{
-                                                    var filteredToTables = SchemaService.GetAllRelationObjects()
-                                                        .Where(t => SchemaObjectSearchHelper.Matches(t.Name, t.Schema, CustomRelToTableSearch, caseSensitive: false, matchWholeWord: false, exactMatch: false))
-                                                        .OrderBy(t => t.IsView)
-                                                        .ThenBy(t => t.Name)
-                                                        .ToList();
+                                                    var filteredToTables = SchemaObjectSearchHelper.FilterAndRank(
+                                                        SchemaService.GetAllRelationObjects().OrderBy(t => t.IsView).ThenBy(t => t.Name),
+                                                        t => t.Name,
+                                                        t => t.Schema,
+                                                        CustomRelToTableSearch);
                                                 }
                                                 @if (filteredToTables.Any())
                                                 {
@@ -2090,9 +2097,11 @@ else
     {
         if (e.Key == "Enter")
         {
-            var match = SchemaService.GetAllRelationObjects()
-                .OrderBy(t => t.IsView)
-                .FirstOrDefault(t => SchemaObjectSearchHelper.Matches(t.Name, t.Schema, CustomRelFromTableSearch, caseSensitive: false, matchWholeWord: false, exactMatch: false));
+            var match = SchemaObjectSearchHelper.FirstBestMatch(
+                SchemaService.GetAllRelationObjects().OrderBy(t => t.IsView).ThenBy(t => t.Name),
+                t => t.Name,
+                t => t.Schema,
+                CustomRelFromTableSearch);
             if (match != null) SelectFromTable(match);
         }
         else if (e.Key == "Escape")
@@ -2197,9 +2206,11 @@ else
     {
         if (e.Key == "Enter")
         {
-            var match = SchemaService.GetAllRelationObjects()
-                .OrderBy(t => t.IsView)
-                .FirstOrDefault(t => SchemaObjectSearchHelper.Matches(t.Name, t.Schema, CustomRelToTableSearch, caseSensitive: false, matchWholeWord: false, exactMatch: false));
+            var match = SchemaObjectSearchHelper.FirstBestMatch(
+                SchemaService.GetAllRelationObjects().OrderBy(t => t.IsView).ThenBy(t => t.Name),
+                t => t.Name,
+                t => t.Schema,
+                CustomRelToTableSearch);
             if (match != null) SelectToTable(match);
         }
         else if (e.Key == "Escape")

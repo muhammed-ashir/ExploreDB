@@ -188,7 +188,8 @@ else
         MatchWholeWord,
         ExactMatch,
         0,
-        (t, term) => SchemaObjectSearchHelper.MatchesTrimmed(t.Name, t.Schema, term, CaseSensitive, MatchWholeWord, ExactMatch));
+        t => t.Name,
+        t => t.Schema);
 
     protected override void OnInitialized()
     {
