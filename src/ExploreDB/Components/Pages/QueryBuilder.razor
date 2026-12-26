@@ -1186,8 +1186,7 @@ else
                                             e.FromTable.Contains(ActiveTabSearch, StringComparison.OrdinalIgnoreCase) ||
                                             e.FromColumn.Contains(ActiveTabSearch, StringComparison.OrdinalIgnoreCase) ||
                                             e.ToTable.Contains(ActiveTabSearch, StringComparison.OrdinalIgnoreCase) ||
-                                            e.ToColumn.Contains(ActiveTabSearch, StringComparison.OrdinalIgnoreCase) ||
-                                            (e.MatchReason != null && e.MatchReason.Contains(ActiveTabSearch, StringComparison.OrdinalIgnoreCase)))
+                                            e.ToColumn.Contains(ActiveTabSearch, StringComparison.OrdinalIgnoreCase))
                                 .ToList();
 
                             var activeTotalCount = filteredActive.Count;
@@ -1242,9 +1241,6 @@ else
                                         <tr class="text-muted" style="border-bottom: 2px solid var(--app-border);">
                                             <th>Referencing (Child)</th>
                                             <th>Referenced (Parent PK)</th>
-                                            <th>Type</th>
-                                            <th>Confidence</th>
-                                            <th>Reason</th>
                                             <th class="text-end">Actions</th>
                                         </tr>
                                     </thead>
@@ -1254,48 +1250,18 @@ else
                                             var key = entry.Key;
                                             <tr style="border-bottom: 1px solid var(--app-border);">
                                                 <td>
-                                                    @{ var (fromSchema, fromTable) = SplitSchemaAndTable(entry.FromTable, SchemaService); }
-                                                    @if (!string.IsNullOrEmpty(fromSchema))
-                                                    {
-                                                        <span class="text-muted fw-normal opacity-75">@fromSchema.</span>
-                                                    }<span class="fw-bold text-info">@fromTable</span>
+                                                    <span>@($"{FormatTableDisplay(entry.FromTable, SchemaService)}.{entry.FromColumn}")</span>
                                                     @if (SchemaService.IsViewObject(entry.FromTable))
                                                     {
                                                         <span class="badge bg-info bg-opacity-25 text-info ms-1" style="font-size: 0.6rem;">VIEW</span>
                                                     }
-                                                    <span class="text-muted">.</span>
-                                                    <span class="badge bg-secondary bg-opacity-25 text-light font-monospace">@entry.FromColumn</span>
                                                 </td>
                                                 <td>
-                                                    @{ var (toSchema, toTable) = SplitSchemaAndTable(entry.ToTable, SchemaService); }
-                                                    @if (!string.IsNullOrEmpty(toSchema))
-                                                    {
-                                                        <span class="text-muted fw-normal opacity-75">@toSchema.</span>
-                                                    }<span class="fw-bold text-success">@toTable</span>
+                                                    <span>@($"{FormatTableDisplay(entry.ToTable, SchemaService)}.{entry.ToColumn}")</span>
                                                     @if (SchemaService.IsViewObject(entry.ToTable))
                                                     {
                                                         <span class="badge bg-info bg-opacity-25 text-info ms-1" style="font-size: 0.6rem;">VIEW</span>
                                                     }
-                                                    <span class="text-muted">.</span>
-                                                    <span class="badge bg-secondary bg-opacity-25 text-light font-monospace">@entry.ToColumn</span>
-                                                </td>
-                                                <td>
-                                                    @if (entry.Type == RelationshipType.Inferred)
-                                                    {
-                                                        <span class="badge bg-info bg-opacity-25 text-info border border-info border-opacity-50">Inferred</span>
-                                                    }
-                                                    else
-                                                    {
-                                                        <span class="badge bg-primary bg-opacity-25 text-primary border border-primary border-opacity-50">Custom</span>
-                                                    }
-                                                </td>
-                                                <td>
-                                                    <span class="badge @(entry.ConfidenceScore >= 90 ? "bg-success bg-opacity-25 text-success" : "bg-warning bg-opacity-25 text-warning")">
-                                                        @entry.ConfidenceScore%
-                                                    </span>
-                                                </td>
-                                                <td class="text-muted small text-truncate" style="max-width: 250px;" title="@entry.MatchReason">
-                                                    @entry.MatchReason
                                                 </td>
                                                 <td class="text-end">
                                                     <div class="btn-group btn-group-sm">
@@ -1678,15 +1644,6 @@ else
                                     </div>
                                 </div>
 
-                                <div class="col-12 mt-3">
-                                    <div class="form-check">
-                                        <input class="form-check-input" type="checkbox" id="chkCustomNullable" @bind="CustomRelIsNullable" />
-                                        <label class="form-check-label small" for="chkCustomNullable">
-                                            Allow NULL (Use LEFT JOIN instead of INNER JOIN by default)
-                                        </label>
-                                    </div>
-                                </div>
-
                                 <div class="col-12 mt-3 d-flex justify-content-end gap-2">
                                     <button class="btn btn-sm btn-primary px-4 fw-semibold" @onclick="SaveCustomRelationship">
                                         <i class="bi bi-plus-lg me-1"></i> Add Relationship
@@ -1906,9 +1863,6 @@ else
         return parts.Last().Replace("[", "").Replace("]", "");
     }
 
-    private static (string Schema, string Table) SplitSchemaAndTable(string fullName, SchemaService? schemaService = null)
-        => SchemaService.SplitSchemaAndName(fullName, schemaService);
-
     private static string FormatTableDisplay(string fullName, SchemaService? schemaService = null)
         => SchemaService.FormatObjectDisplay(fullName, schemaService);
 
@@ -1930,7 +1884,6 @@ else
     private bool IsFromColumnDropdownOpen = false;
     private bool IsToTableDropdownOpen = false;
     private bool IsToColumnDropdownOpen = false;
-    private bool CustomRelIsNullable = true;
     private string? CustomRelErrorMessage = null;
     private bool IsProcessingAction = false;
     private string ActionLoadingMessage = "Processing...";
@@ -2521,7 +2474,7 @@ else
                 FromColumn = CustomRelFromColumn,
                 ToTable = CustomRelToTable,
                 ToColumn = CustomRelToColumn,
-                IsNullable = CustomRelIsNullable,
+                IsNullable = SchemaService.ResolveColumnIsNullable(CustomRelFromTable, CustomRelFromColumn),
                 Type = RelationshipType.UserDefined,
                 ConfidenceScore = 100,
                 MatchReason = "User defined custom relationship"
