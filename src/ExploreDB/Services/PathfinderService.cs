@@ -68,13 +68,34 @@ public sealed class PathfinderService
             };
         }
 
+        var columnNameCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var column in projectedColumns)
+        {
+            columnNameCounts[column.ColumnName] = columnNameCounts.TryGetValue(column.ColumnName, out var count)
+                ? count + 1
+                : 1;
+        }
+
+        // Seed unique unaliased column names first so conflict aliases never collide with non-colliding columns.
+        var usedOutputNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var pair in columnNameCounts)
+        {
+            if (pair.Value == 1)
+                usedOutputNames.Add(pair.Key);
+        }
+
         var newLine = Environment.NewLine;
         var selectClause = string.Join(
             $",{newLine}",
             projectedColumns.Select(column =>
             {
-                var alias = joinPlan.GetAliasForTable(column.TableFullName)!;
-                return $"    {alias}.{QuoteIdentifier(column.ColumnName)} AS {QuoteIdentifier(BuildColumnAlias(column.TableFullName, column.ColumnName))}";
+                var tableAlias = joinPlan.GetAliasForTable(column.TableFullName)!;
+                var quotedCol = $"{tableAlias}.{QuoteIdentifier(column.ColumnName)}";
+                if (columnNameCounts[column.ColumnName] == 1)
+                    return $"    {quotedCol}";
+
+                var outputAlias = BuildUniqueConflictAlias(tableAlias, column.ColumnName, usedOutputNames);
+                return $"    {quotedCol} AS {QuoteIdentifier(outputAlias)}";
             }));
 
         var sql =
@@ -647,18 +668,19 @@ public sealed class PathfinderService
         };
     }
 
-    private static string BuildColumnAlias(string tableFullName, string columnName)
+    private static string BuildUniqueConflictAlias(string tableAlias, string columnName, HashSet<string> usedOutputNames)
     {
-        var tableName = GetObjectName(tableFullName);
-        var alias = $"{tableName}_{columnName}";
-        return new string(alias.Select(ch => char.IsLetterOrDigit(ch) || ch == '_' ? ch : '_').ToArray());
-    }
+        var raw = $"{tableAlias}_{columnName}";
+        var baseAlias = new string(raw.Select(ch => char.IsLetterOrDigit(ch) || ch == '_' ? ch : '_').ToArray());
 
-    private static string GetObjectName(string fullName)
-    {
-        var parts = fullName.Split('.', 2);
-        var lastPart = parts.Length == 2 ? parts[1] : fullName;
-        return lastPart.Replace("[", "").Replace("]", "");
+        var candidate = baseAlias;
+        int suffix = 2;
+        while (!usedOutputNames.Add(candidate))
+        {
+            candidate = $"{baseAlias}_{suffix++}";
+        }
+
+        return candidate;
     }
 
     private static string FormatShortName(string fullName)
