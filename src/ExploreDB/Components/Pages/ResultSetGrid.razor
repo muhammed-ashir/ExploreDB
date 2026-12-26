@@ -1130,6 +1130,9 @@ else
     [Parameter]
     public int? SearchColumnIndex { get; set; } = null;
 
+    [Parameter]
+    public bool IsExpandedFullScreen { get; set; } = false;
+
     private string _tableContainerId = "gridTable_" + Guid.NewGuid().ToString("N");
     private Dictionary<string, double> _columnWidths = new();
     private readonly Dictionary<string, double> _columnRestoreWidths = new();
@@ -1354,6 +1357,8 @@ else
     private CancellationTokenSource? _filterCts;
     private CancellationTokenSource? _sortCts;
     private bool _shouldResetScroll = false;
+    private bool _lastIsExpandedFullScreen = false;
+    private bool _pendingExpandViewportSync = false;
 
     private void InitializeSmartColumnWidths()
     {
@@ -1530,6 +1535,12 @@ else
         {
             _renderedFirstVisible = -1;
         }
+
+        if (_lastIsExpandedFullScreen != IsExpandedFullScreen)
+        {
+            _lastIsExpandedFullScreen = IsExpandedFullScreen;
+            _pendingExpandViewportSync = true;
+        }
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -1591,6 +1602,35 @@ else
                         _virtualScrollInitContainerId = _tableContainerId;
                         _virtualScrollInitDataRef = _lastDataRef;
                         _virtualScrollLastRowCount = ActiveRowCount;
+                    }
+                }
+                catch { }
+            }
+
+            if (_pendingExpandViewportSync && ActiveRowCount > 0)
+            {
+                _pendingExpandViewportSync = false;
+                try
+                {
+                    var metrics = await JS.InvokeAsync<double[]?>("getGridViewportMetrics", _tableContainerId);
+                    if (_disposed || metrics == null || metrics.Length < 2) return;
+
+                    double measuredScrollTop = Math.Max(0, metrics[0]);
+                    double measuredHeight = metrics[1];
+                    if (measuredHeight > 50)
+                    {
+                        double prevViewportHeight = _viewportHeight;
+                        _currentScrollTop = measuredScrollTop;
+                        _viewportHeight = measuredHeight;
+
+                        int measuredViewportRows = GetViewportRows();
+                        int firstAtMeasured = CalculateFirstVisible(ActiveRowCount, measuredViewportRows, out _);
+                        int neededEnd = Math.Min(ActiveRowCount, firstAtMeasured + measuredViewportRows + 15);
+                        if (Math.Abs(measuredHeight - prevViewportHeight) > 4 || _lastEndIndex < neededEnd)
+                        {
+                            _renderedFirstVisible = -1;
+                            await InvokeAsync(StateHasChanged);
+                        }
                     }
                 }
                 catch { }

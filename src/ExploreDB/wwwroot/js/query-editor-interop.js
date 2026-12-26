@@ -8688,6 +8688,14 @@ window.initProfilerSplitter = function (dotNetRef) {
 };
 
 window.resetGridScrollTop = function (containerId) { var el = document.getElementById(containerId); if (el) el.scrollTop = 0; };
+window.getGridViewportMetrics = function (containerId) {
+    return new Promise(function (resolve) {
+        window.requestAnimationFrame(function () {
+            var el = document.getElementById(containerId);
+            resolve(el ? [el.scrollTop, el.clientHeight] : null);
+        });
+    });
+};
 window.triggerWindowResize = function () {
     window.dispatchEvent(new Event('resize'));
 };
