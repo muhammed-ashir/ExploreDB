@@ -2345,6 +2345,16 @@ html .monaco-editor .suggest-widget .monaco-list .monaco-list-row > .contents > 
     letter-spacing: 0.01em;
 }
 
+/* Harden Monaco Find bar & compact workbench tooltips so they stay single-line and never steal clicks or jerk */
+.context-view .workbench-hover-container:not(.locked):not(:has(.actions)):not(:has(a)),
+.context-view .workbench-hover-container:not(.locked):not(:has(.actions)):not(:has(a)) .monaco-hover.workbench-hover {
+    pointer-events: none !important;
+}
+
+.context-view .monaco-hover.workbench-hover.compact .hover-contents:not(.code-hover-contents):not(.html-hover-contents) {
+    white-space: pre !important;
+}
+
 /* App Center Keyboard Shortcuts Reference */
 .shortcut-kbd {
     display: inline-flex;

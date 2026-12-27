@@ -24,7 +24,7 @@
     <link href="css/inter-500.css" rel="stylesheet">
     <link href="css/inter-700.css" rel="stylesheet">
     <link rel="stylesheet" href="bootstrap-icons/bootstrap-icons.min.css">
-    <link href="css/app.css?v=1.3" rel="stylesheet" />
+    <link href="css/app.css?v=1.4" rel="stylesheet" />
     <link href="ExploreDB.styles.css" rel="stylesheet" />
     <style>
         body {
@@ -409,8 +409,27 @@
             window.ensureGlobalMonacoDefaultsHooked();
         };
 
+        window.installFindCloseHoverGuard = function () {
+            try {
+                if (window.__exploreDbFindCloseHoverGuardAttached || typeof document === 'undefined') return;
+                window.__exploreDbFindCloseHoverGuardAttached = true;
+                document.addEventListener('mouseover', function (e) {
+                    try {
+                        var rawTarget = e && e.target ? e.target : null;
+                        var el = rawTarget && rawTarget.nodeType === 1 ? rawTarget : (rawTarget ? rawTarget.parentElement : null);
+                        if (el && el.closest && el.closest('.monaco-editor .find-widget .codicon-widget-close')) {
+                            // Prevent Monaco's bubble-phase setupDelayedHover listener on the Find close button
+                            // from opening the wrapping "Close (Escape)" tooltip that jerks and blocks clicks.
+                            e.stopPropagation();
+                        }
+                    } catch (err) { }
+                }, true);
+            } catch (e) { }
+        };
+
         window.installClipboardBridgeShim();
         window.ensureGlobalMonacoDefaultsHooked();
+        window.installFindCloseHoverGuard();
 
         // Global Bootstrap Tooltip Initializer - Bulletproof SPA Engine
         let currentTooltipTarget = null;
